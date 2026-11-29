@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.1"
+ULTIMATE_VERSION="1.4"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -717,6 +717,523 @@ _node_follow_logs() {
     fi
 }
 
+# --- Сайт-заглушка ---------------------------------------------------------
+# Что отдавать на домене вместо прокси. Всё локальное, без внешних запросов.
+_stub_status() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Service Status</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:#f8fafc}
+.card{text-align:center;padding:2.5rem;border-radius:14px;background:#1e293b;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+h1{margin-bottom:.5rem;font-size:1.8rem;display:flex;align-items:center;justify-content:center;gap:.6rem}
+p{color:#94a3b8;font-size:1rem}
+.dot{width:10px;height:10px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.15);animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(34,197,94,.15)}50%{box-shadow:0 0 0 8px rgba(34,197,94,.05)}}
+.meta{margin-top:1.1rem;color:#64748b;font-size:.8rem;font-variant-numeric:tabular-nums}
+</style>
+</head>
+<body>
+<div class="card">
+<h1><span class="dot"></span>Service Status: Online</h1>
+<p>Telemetry gateway and secure API endpoint.</p>
+<div class="meta"><span id="up">uptime 99.98%</span> &middot; <span id="upd">checked 0s ago</span></div>
+</div>
+<script>
+(function(){
+  var up=99.98, upd=0;
+  var el=function(i){return document.getElementById(i);};
+  function render(){
+    el('up').textContent='uptime '+up.toFixed(2)+'%';
+    el('upd').textContent='checked '+upd+'s ago';
+  }
+  setInterval(function(){
+    upd = upd >= 14 ? 0 : upd + 1;
+    if(Math.random()<.3) up=Math.max(99.9,Math.min(100,up+(Math.random()*2-1)*0.02));
+    render();
+  },1000);
+  render();
+})();
+</script>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Service Status"
+}
+
+_stub_nginx() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Welcome to nginx!</title>
+<style>
+html { color-scheme: light dark; }
+body { width: 35em; margin: 0 auto; font-family: Tahoma, Verdana, Arial, sans-serif; }
+</style>
+</head>
+<body>
+<h1>Welcome to nginx!</h1>
+<p>If you see this page, the nginx web server is successfully installed and
+working. Further configuration is required.</p>
+
+<p>For online documentation and support please refer to
+<a href="http://nginx.org/">nginx.org</a>.<br/>
+Commercial support is available at
+<a href="http://nginx.com/">nginx.com</a>.</p>
+
+<p><em>Thank you for using nginx.</em></p>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Welcome to nginx"
+}
+
+_stub_landing() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurora Systems — Cloud &amp; Infrastructure</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1f2937;background:#fff;line-height:1.6}
+header{padding:1.2rem 1.5rem;border-bottom:1px solid #e5e7eb;display:flex;justify-content:space-between;align-items:center;max-width:1000px;margin:0 auto}
+.logo{font-weight:700;letter-spacing:.5px}
+nav a{margin-left:1.2rem;color:#4b5563;text-decoration:none;font-size:.95rem}
+.hero{max-width:1000px;margin:0 auto;padding:4.5rem 1.5rem 3rem;text-align:center}
+.hero h1{font-size:2.4rem;line-height:1.2;margin-bottom:1rem}
+.hero p{color:#6b7280;font-size:1.1rem;max-width:620px;margin:0 auto}
+.cards{max-width:1000px;margin:2.5rem auto 4rem;padding:0 1.5rem;display:grid;gap:1.2rem;grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}
+.card{border:1px solid #e5e7eb;border-radius:12px;padding:1.5rem}
+.card h3{font-size:1.05rem;margin-bottom:.5rem}
+.card p{color:#6b7280;font-size:.95rem}
+footer{border-top:1px solid #e5e7eb;padding:1.5rem;text-align:center;color:#9ca3af;font-size:.85rem}
+</style>
+</head>
+<body>
+<header><div class="logo">AURORA SYSTEMS</div>
+<nav><a href="#s">Services</a><a href="#a">About</a><a href="#c">Contact</a></nav></header>
+<section class="hero">
+<h1>Infrastructure that simply works</h1>
+<p>We help engineering teams run reliable cloud platforms: migration, automation and monitoring.</p>
+</section>
+<section class="cards" id="s">
+<div class="card"><h3>Cloud migration</h3><p>Move services to managed platforms without downtime.</p></div>
+<div class="card"><h3>Automation</h3><p>CI/CD pipelines, infrastructure as code, reproducible environments.</p></div>
+<div class="card"><h3>Observability</h3><p>Metrics, logs and alerts tuned to what actually matters.</p></div>
+</section>
+<footer id="c">&copy; 2026 Aurora Systems. All rights reserved.</footer>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Лендинг компании"
+}
+
+_stub_blog() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Notes on infrastructure — deploying three times faster</title>
+<style>
+body{font-family:Georgia,'Times New Roman',serif;color:#1f2937;background:#fafaf9;line-height:1.75}
+main{max-width:680px;margin:0 auto;padding:3.5rem 1.4rem 5rem}
+h1{font-size:2rem;line-height:1.25;margin-bottom:.6rem;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+.meta{color:#9ca3af;font-size:.85rem;margin-bottom:2rem}
+p{margin-bottom:1.15rem}
+h2{font-size:1.15rem;margin:2rem 0 .7rem;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif}
+code{background:#f3f4f6;padding:.1rem .35rem;border-radius:4px;font-size:.9em}
+</style>
+</head>
+<body>
+<main>
+<h1>How we cut deployment time by two thirds</h1>
+<div class="meta">Notes on infrastructure &middot; 12 min read</div>
+<p>Six months ago a release took us forty minutes and required two engineers on call. Today it takes twelve and nobody has to watch it. This note is about the boring changes that made the difference.</p>
+<h2>Start with the timeline, not the tooling</h2>
+<p>We exported every pipeline run into a single table and sorted steps by duration. The picture was unflattering: image builds dominated, and half of them rebuilt layers that had not changed.</p>
+<h2>Caching, then parallelism</h2>
+<p>Layer caching removed roughly fifteen minutes. Parallelising the test suites another six. Nothing exotic — just <code>cache-from</code> and splitting jobs by module.</p>
+<h2>What we would do differently</h2>
+<p>We spent two weeks evaluating orchestration platforms before measuring where the time actually went. The measurement took an afternoon and answered the question immediately.</p>
+<p>If you are starting from scratch, resist the urge to redesign the pipeline first. Instrument it, then delete the slowest step. Repeat.</p>
+</main>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Статья в блоге"
+}
+
+_stub_empty() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title></title>
+</head>
+<body></body>
+</html>
+STUBEOF
+    _STUB_NAME="Пустая страница"
+}
+
+_stub_game_mc() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurora SMP — Server Status</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 20% 10%,#14233a 0%,#080d16 55%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0}
+.card{width:100%;max-width:430px;background:#0f172a;border:1px solid #1e2a3f;border-radius:16px;padding:22px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.name{display:flex;align-items:center;font-weight:600;font-size:1.02rem}
+.dot{width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.13);margin-right:10px;flex:none;animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(34,197,94,.13)}50%{box-shadow:0 0 0 7px rgba(34,197,94,.06)}}
+.tag{font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:#7dd3fc;background:rgba(56,189,248,.1);border:1px solid rgba(56,189,248,.25);padding:4px 8px;border-radius:99px}
+.motd{color:#94a3b8;font-size:.9rem;margin:12px 0 18px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.box{background:#0b1220;border:1px solid #1b2536;border-radius:11px;padding:12px}
+.k{font-size:.68rem;letter-spacing:.07em;text-transform:uppercase;color:#64748b}
+.v{font-size:1.05rem;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}
+.v small{font-size:.75rem;font-weight:400;color:#64748b}
+.bar{height:6px;border-radius:99px;background:#1b2536;margin-top:16px;overflow:hidden}
+.bar i{display:block;height:100%;width:23%;background:linear-gradient(90deg,#38bdf8,#22c55e);border-radius:99px;transition:width .9s ease}
+.foot{display:flex;justify-content:space-between;color:#64748b;font-size:.75rem;margin-top:8px}
+.act{margin-top:14px;padding-top:12px;border-top:1px solid #1b2536;font-size:.78rem;line-height:18px;height:30px;color:#7c8ba1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.act b{color:#cbd5e1;font-weight:500}
+</style>
+</head>
+<body>
+<div class="card">
+<div class="head"><div class="name"><span class="dot"></span>Aurora SMP</div><span class="tag">online</span></div>
+<div class="motd">Survival &middot; Java Edition &middot; whitelist weekends</div>
+<div class="grid">
+<div class="box"><div class="k">Players</div><div class="v"><span id="pl">14</span> <small>/ 60</small></div></div>
+<div class="box"><div class="k">Version</div><div class="v">1.21.4</div></div>
+<div class="box"><div class="k">Latency</div><div class="v"><span id="lat">24</span> <small>ms</small></div></div>
+<div class="box"><div class="k">TPS</div><div class="v" id="tps">19.8</div></div>
+</div>
+<div class="bar"><i id="bar"></i></div>
+<div class="foot"><span id="up">Uptime 12d 6h</span><span id="upd">Updated 0s ago</span></div>
+<div class="act" id="act"></div>
+</div>
+<script>
+(function(){
+  var pl=14, max=60, lat=24, tps=19.8, up=12*86400+6*3600, upd=0;
+  var names=['Steve','Alex','Herobrine','Notch','Dinnerbone','Grumm','Jeb_','Ph1lza','Techno','Dream'];
+  var acts=['<b>%n</b> joined the game','<b>%n</b> left the game','<b>%n</b> advanced to Nether','<b>%n</b> found diamonds','<b>%n</b> was slain by Zombie'];
+  var el=function(i){return document.getElementById(i);};
+  function rnd(a,b){return a+Math.random()*(b-a);}
+  function upStr(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return 'Uptime '+d+'d '+h+'h '+m+'m';}
+  function render(){
+    el('pl').textContent=pl;
+    el('lat').textContent=Math.round(lat);
+    el('tps').textContent=tps.toFixed(1);
+    el('bar').style.width=(pl/max*100).toFixed(1)+'%';
+    el('up').textContent=upStr(up);
+    el('upd').textContent='Updated '+upd+'s ago';
+  }
+  function tick(){
+    var d=Math.random()<.45?1:(Math.random()<.5?-1:0);
+    pl=Math.max(7,Math.min(23,pl+d));
+    lat=Math.max(16,Math.min(38,lat+rnd(-4,4)));
+    tps=Math.max(19.2,Math.min(20,tps+rnd(-.25,.25)));
+    render();
+  }
+  function actTick(){
+    var t=acts[Math.floor(Math.random()*acts.length)].replace('%n',names[Math.floor(Math.random()*names.length)]);
+    el('act').innerHTML=t;
+  }
+  setInterval(function(){upd++;up++;render();},1000);
+  setInterval(tick,3200);
+  setInterval(function(){upd=0;render();},15000);
+  setInterval(actTick,5200);
+  render();actTick();
+})();
+</script>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Игровой сервер (Minecraft)"
+}
+
+_stub_game_cs() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aurora #1 — Game Server</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:radial-gradient(circle at 80% 0%,#1b2334 0%,#080b11 60%);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e5e7eb}
+.card{width:100%;max-width:470px;background:#111827;border:1px solid #1f2937;border-radius:14px;overflow:hidden;box-shadow:0 18px 50px rgba(0,0,0,.5)}
+.top{padding:18px 20px;background:linear-gradient(180deg,#151f31,#111827);border-bottom:1px solid #1f2937;display:flex;justify-content:space-between;align-items:center}
+.title{font-weight:600}
+.state{font-size:.72rem;letter-spacing:.08em;text-transform:uppercase;color:#34d399;display:flex;align-items:center;gap:6px}
+.state i{width:8px;height:8px;border-radius:50%;background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.12);animation:pulse 2.2s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(52,211,153,.12)}50%{box-shadow:0 0 0 7px rgba(52,211,153,.05)}}
+.rows{padding:6px 20px 16px}
+.row{display:flex;justify-content:space-between;padding:11px 0;border-bottom:1px solid #1b2432;font-size:.92rem}
+.row:last-child{border-bottom:0}
+.row span:first-child{color:#94a3b8}
+.row span:last-child{font-variant-numeric:tabular-nums}
+.score{display:flex;align-items:center;justify-content:center;gap:14px;padding:14px 20px;background:#0b1220;border-top:1px solid #1f2937;border-bottom:1px solid #1f2937;font-variant-numeric:tabular-nums}
+.score .t{font-size:.7rem;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8}
+.score .n{font-size:1.5rem;font-weight:600}
+.score .n.ct{color:#60a5fa}
+.score .n.t{color:#fbbf24}
+.map{padding:12px 20px;background:#0b1220;display:flex;justify-content:space-between;font-size:.85rem;color:#94a3b8}
+.map b{color:#e5e7eb;font-weight:600}
+.foot{padding:14px 20px;color:#6b7280;font-size:.75rem;display:flex;justify-content:space-between}
+.feed{padding:0 20px 14px;font-size:.76rem;line-height:18px;height:32px;color:#7c8ba1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;background:#0b1220}
+.feed b{color:#cbd5e1;font-weight:500}
+</style>
+</head>
+<body>
+<div class="card">
+<div class="top">
+<div class="title">Aurora #1 &mdash; Public</div>
+<div class="state"><i></i>online</div>
+</div>
+<div class="rows">
+<div class="row"><span>Address</span><span>aurora-servers.net:27015</span></div>
+<div class="row"><span>Players</span><span><span id="pl">18</span> / 24</span></div>
+<div class="row"><span>Tickrate</span><span>128</span></div>
+<div class="row"><span>Ping</span><span><span id="ping">12</span> ms</span></div>
+<div class="row"><span>Vac</span><span>secured</span></div>
+</div>
+<div class="score">
+<span class="t">CT</span><span class="n ct" id="sct">7</span>
+<span class="t">:</span>
+<span class="n t" id="st">5</span><span class="t">T</span>
+</div>
+<div class="map"><span>Current map</span><b>de_dust2</b></div>
+<div class="feed" id="feed"></div>
+<div class="foot"><span id="up">Uptime 3d 14h</span><span>Region: EU-West</span></div>
+</div>
+<script>
+(function(){
+  var pl=18, max=24, ping=12, sct=7, st=5, up=3*86400+14*3600;
+  var names=['s1mple','ZywOo','device','NiKo','m0NESY','ropz','sh1ro','b1t'];
+  var el=function(i){return document.getElementById(i);};
+  function rnd(a,b){return a+Math.random()*(b-a);}
+  function upStr(s){var d=Math.floor(s/86400),h=Math.floor(s%86400/3600);return 'Uptime '+d+'d '+h+'h';}
+  function render(){
+    el('pl').textContent=pl;
+    el('ping').textContent=Math.round(ping);
+    el('sct').textContent=sct;
+    el('st').textContent=st;
+    el('up').textContent=upStr(up);
+  }
+  function tick(){
+    var d=Math.random()<.4?1:(Math.random()<.5?-1:0);
+    pl=Math.max(9,Math.min(24,pl+d));
+    ping=Math.max(6,Math.min(28,ping+rnd(-3,3)));
+    if(Math.random()<.18){ if(Math.random()<.5) sct++; else st++; }
+    if(sct+st>30){ sct=0; st=0; }
+    render();
+  }
+  function feed(){
+    var n=names[Math.floor(Math.random()*names.length)];
+    var k=Math.random();
+    var t = k<.6 ? '<b>'+n+'</b> killed <b>'+names[Math.floor(Math.random()*names.length)]+'</b>' :
+            k<.85 ? '<b>'+n+'</b> joined the server' : '<b>'+n+'</b> left the server';
+    el('feed').innerHTML=t;
+  }
+  setInterval(function(){up++;render();},1000);
+  setInterval(tick,2800);
+  setInterval(feed,4200);
+  render();feed();
+})();
+</script>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Игровой сервер (CS2)"
+}
+
+_stub_dash() {
+    cat > "${CADDY_DIR}/site/index.html" <<'STUBEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Status — All systems operational</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;padding:32px 20px;background:#070b12;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e2e8f0;display:flex;justify-content:center;align-items:flex-start}
+.wrap{width:100%;max-width:720px}
+.head{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
+h1{font-size:1.15rem;font-weight:600}
+.ok{display:flex;align-items:center;gap:8px;color:#34d399;font-size:.85rem}
+.ok i{width:9px;height:9px;border-radius:50%;background:#34d399;box-shadow:0 0 0 4px rgba(52,211,153,.12);animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{0%,100%{box-shadow:0 0 0 4px rgba(52,211,153,.12)}50%{box-shadow:0 0 0 7px rgba(52,211,153,.05)}}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px}
+.m{background:#0e1520;border:1px solid #1a2333;border-radius:12px;padding:16px}
+.k{font-size:.68rem;letter-spacing:.07em;text-transform:uppercase;color:#64748b}
+.v{font-size:1.5rem;font-weight:600;margin-top:6px;font-variant-numeric:tabular-nums}
+.v small{font-size:.7rem;font-weight:400;color:#64748b;margin-left:2px}
+.spark{margin-top:12px;background:#0e1520;border:1px solid #1a2333;border-radius:12px;padding:16px}
+.spark .k{margin-bottom:10px}
+.legend{display:flex;gap:14px;font-size:.7rem;color:#64748b;margin-top:8px}
+.legend b{font-weight:500;color:#94a3b8}
+.foot{margin-top:14px;color:#5b6577;font-size:.75rem;display:flex;justify-content:space-between}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="head"><h1>Service overview</h1><div class="ok"><i></i>All systems operational</div></div>
+<div class="grid">
+<div class="m"><div class="k">Uptime</div><div class="v"><span id="up">99.98</span><small>%</small></div></div>
+<div class="m"><div class="k">Latency</div><div class="v"><span id="lat">18</span><small>ms</small></div></div>
+<div class="m"><div class="k">Requests</div><div class="v"><span id="rq">1.2</span><small>k/min</small></div></div>
+<div class="m"><div class="k">Error rate</div><div class="v"><span id="er">0.02</span><small>%</small></div></div>
+</div>
+<div class="spark">
+<div class="k">Traffic — last 24 hours</div>
+<svg viewBox="0 0 600 90" width="100%" height="90" preserveAspectRatio="none" aria-hidden="true">
+<polyline id="l1" fill="none" stroke="#38bdf8" stroke-width="2" points=""/>
+<polyline id="l2" fill="none" stroke="#22c55e" stroke-width="1.5" stroke-dasharray="4 4" points=""/>
+</svg>
+<div class="legend"><span><b style="color:#38bdf8">—</b> requests</span><span><b style="color:#22c55e">--</b> errors</span></div>
+<div class="foot"><span>api &middot; edge &middot; storage</span><span id="upd">updated 0s ago</span></div>
+</div>
+</div>
+<script>
+(function(){
+  var N=21, W=600, H=90;
+  var a=[], b=[], lat=18, rq=1.2, er=0.02, up=99.98, upd=0;
+  var el=function(i){return document.getElementById(i);};
+  function rnd(x){return (Math.random()*2-1)*x;}
+  for(var i=0;i<N;i++){ a.push(46+rnd(10)); b.push(68+rnd(6)); }
+  function path(arr){
+    var step=W/(N-1), out=[];
+    for(var i=0;i<N;i++){
+      var y=Math.max(6,Math.min(H-6,arr[i]));
+      out.push((i*step).toFixed(1)+','+y.toFixed(1));
+    }
+    return out.join(' ');
+  }
+  function render(){
+    el('l1').setAttribute('points',path(a));
+    el('l2').setAttribute('points',path(b));
+    el('lat').textContent=Math.round(lat);
+    el('rq').textContent=rq.toFixed(1);
+    el('er').textContent=er.toFixed(2);
+    el('up').textContent=up.toFixed(2);
+    el('upd').textContent='updated '+upd+'s ago';
+  }
+  function tick(){
+    a.shift(); a.push(a[a.length-1]+rnd(7));
+    b.shift(); b.push(b[b.length-1]+rnd(3));
+    lat=Math.max(9,Math.min(34,lat+rnd(4)));
+    rq=Math.max(0.6,Math.min(2.4,rq+rnd(0.18)));
+    er=Math.max(0.0,Math.min(0.12,er+rnd(0.02)));
+    up=Math.max(99.90,Math.min(100,up+rnd(0.02)));
+    render();
+  }
+  setInterval(function(){upd++;render();},1000);
+  setInterval(function(){upd=0;tick();},2500);
+  render();
+})();
+</script>
+</body>
+</html>
+STUBEOF
+    _STUB_NAME="Панель мониторинга"
+}
+
+_stub_custom() {
+    local src
+    echo ""
+    read -rp "  Путь к файлу index.html или URL: " src
+    [[ -z "$src" ]] && { warn "Пусто — оставляю как есть"; return 1; }
+    if [[ "$src" =~ ^https?:// ]]; then
+        curl -fsSL --max-time 30 "$src" -o "${CADDY_DIR}/site/index.html" 2>/dev/null \
+            || { err "Не удалось скачать: $src"; return 1; }
+    elif [[ -f "$src" ]]; then
+        cp -f "$src" "${CADDY_DIR}/site/index.html" || { err "Не удалось скопировать: $src"; return 1; }
+    else
+        err "Файл не найден: $src"; return 1
+    fi
+    if ! grep -qi '<html\|<!doctype\|<body' "${CADDY_DIR}/site/index.html" 2>/dev/null; then
+        warn "Похоже, это не HTML — проверь содержимое"
+    fi
+    _STUB_NAME="Свой HTML"
+}
+
+_pick_stub_page() {
+    local def="${1-1}" ch
+    _STUB_NAME=""
+    echo ""
+    sep
+    echo -e "  ${BOLD}Заглушка — что отдавать на домене:${RESET}"
+    echo -e "  ${GREEN}1)${RESET} Service Status ${DIM}(виджет: онлайн, аптайм)${RESET}"
+    echo -e "  ${GREEN}2)${RESET} Игровой сервер — Minecraft ${DIM}(живые: игроки, пинг, TPS)${RESET}"
+    echo -e "  ${GREEN}3)${RESET} Игровой сервер — CS2 ${DIM}(живые: счёт, игроки, киллфид)${RESET}"
+    echo -e "  ${GREEN}4)${RESET} Панель мониторинга ${DIM}(живой график трафика)${RESET}"
+    echo -e "  ${GREEN}5)${RESET} Welcome to nginx ${DIM}(классическая заглушка)${RESET}"
+    echo -e "  ${GREEN}6)${RESET} Лендинг компании ${DIM}(нейтральный сайт-визитка)${RESET}"
+    echo -e "  ${GREEN}7)${RESET} Статья в блоге ${DIM}(текстовая страница)${RESET}"
+    echo -e "  ${GREEN}8)${RESET} Пустая страница ${DIM}(200 OK, пусто)${RESET}"
+    echo -e "  ${GREEN}9)${RESET} Свой HTML ${DIM}(путь к файлу или URL)${RESET}"
+    if [[ -n "$def" ]]; then
+        read -rp "  Выбери [1-9, Enter — ${def}]: " ch
+    else
+        read -rp "  Выбери [1-9, Enter — не менять]: " ch
+        [[ -z "$ch" ]] && { info "Оставил как есть"; return 0; }
+    fi
+    ch="${ch:-$def}"
+    case "$ch" in
+        1) _stub_status                                  ;;
+        2) _stub_game_mc                                 ;;
+        3) _stub_game_cs                                 ;;
+        4) _stub_dash                                    ;;
+        5) _stub_nginx                                   ;;
+        6) _stub_landing                                 ;;
+        7) _stub_blog                                    ;;
+        8) _stub_empty                                   ;;
+        9) _stub_custom || { warn "Оставляю прежнюю"; return 0; } ;;
+        *) warn "Неверный выбор — Service Status"; _stub_status ;;
+    esac
+    [[ -n "$_STUB_NAME" ]] && ok "Заглушка: ${_STUB_NAME}"
+    return 0
+}
+
+fn_caddy_stub() {
+    sep; echo -e "${BOLD}🖼️  Сайт-заглушка${RESET}"; sep
+    if [[ ! -d "${CADDY_DIR}/site" ]]; then
+        err "Caddy не установлен — сначала пункт 3 или 4"
+        return 1
+    fi
+    _pick_stub_page ""
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx caddy; then
+        ok "Caddy отдаёт новый файл сразу (перезапуск не нужен)"
+    else
+        warn "Caddy не запущен: cd ${CADDY_DIR} && docker compose up -d"
+    fi
+}
+
 fn_node_install_plain() {
     sep; echo -e "${BOLD}🐳 RemnaNode без SSL${RESET}"; sep
     info "Шаг 1/3: Docker"; check_docker || return 1
@@ -835,24 +1352,7 @@ fn_node_install_caddy() {
     done
 
     info "Шаг 3/8: Сайт-заглушка"
-    cat > "${CADDY_DIR}/site/index.html" <<'HTMLEOF'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>Service Status</title>
-<style>
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:#f8fafc}
-.card{text-align:center;padding:2.5rem;border-radius:14px;background:#1e293b;box-shadow:0 10px 30px rgba(0,0,0,.3)}
-h1{margin-bottom:.5rem;font-size:1.8rem}p{color:#94a3b8;font-size:1rem}
-</style>
-</head>
-<body>
-<div class="card"><h1>Service Status: Online</h1><p>Telemetry gateway and secure API endpoint.</p></div>
-</body>
-</html>
-HTMLEOF
-    ok "index.html создан"
+    _pick_stub_page 1
 
     info "Шаг 4/8: Caddyfile"
     cat > "${CADDY_DIR}/Caddyfile" <<EOF
@@ -964,24 +1464,7 @@ fn_node_install_caddy_certs() {
     done
 
     info "Шаг 3/9: Сайт-заглушка"
-    cat > "${CADDY_DIR}/site/index.html" <<'HTMLEOF'
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<title>Service Status</title>
-<style>
-body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:#f8fafc}
-.card{text-align:center;padding:2.5rem;border-radius:14px;background:#1e293b;box-shadow:0 10px 30px rgba(0,0,0,.3)}
-h1{margin-bottom:.5rem;font-size:1.8rem}p{color:#94a3b8;font-size:1rem}
-</style>
-</head>
-<body>
-<div class="card"><h1>Service Status: Online</h1><p>Telemetry gateway and secure API endpoint.</p></div>
-</body>
-</html>
-HTMLEOF
-    ok "index.html создан"
+    _pick_stub_page 1
 
     info "Шаг 4/9: Caddyfile"
     {
@@ -2063,16 +2546,17 @@ menu_node() {
         echo -e "  ${GREEN}5)${RESET} 🔐 Добавить SSL к существующей ноде"
         echo ""
         echo -e "  ${BOLD}Управление:${RESET}"
-        echo -e "  ${GREEN}6)${RESET} 🔄 Обновить ноду / Caddy"
-        echo -e "  ${GREEN}7)${RESET} 📋 Логи"
-        echo -e "  ${GREEN}8)${RESET} 🛑 Остановить"
-        echo -e "  ${GREEN}9)${RESET} ▶️  Запустить / перезапустить"
+        echo -e "  ${GREEN}6)${RESET} 🖼️  Сменить заглушку ${DIM}(9 шаблонов / свой HTML)${RESET}"
+        echo -e "  ${GREEN}7)${RESET} 🔄 Обновить ноду / Caddy"
+        echo -e "  ${GREEN}8)${RESET} 📋 Логи"
+        echo -e "  ${GREEN}9)${RESET} 🛑 Остановить"
+        echo -e "  ${GREEN}10)${RESET} ▶️  Запустить / перезапустить"
         echo ""
-        echo -e "  ${RED}10)${RESET} 🗑️  Удалить компоненты ноды"
+        echo -e "  ${RED}11)${RESET} 🗑️  Удалить компоненты ноды"
         sep
         echo -e "  ${YELLOW}0)${RESET} ← Назад"
         echo ""
-        read -rp "  Выбери [0-10]: " ch
+        read -rp "  Выбери [0-11]: " ch
         echo ""
         case "$ch" in
             1) fn_node_install_plain       ;;
@@ -2080,11 +2564,12 @@ menu_node() {
             3) fn_node_install_caddy       ;;
             4) fn_node_install_caddy_certs ;;
             5) fn_node_upgrade_ssl         ;;
-            6) fn_node_update              ;;
-            7) fn_node_logs                ;;
-            8) fn_node_stop                ;;
-            9) fn_node_start               ;;
-            10) fn_node_uninstall          ;;
+            6) fn_caddy_stub               ;;
+            7) fn_node_update              ;;
+            8) fn_node_logs                ;;
+            9) fn_node_stop                ;;
+            10) fn_node_start              ;;
+            11) fn_node_uninstall          ;;
             0) return ;;
             *) warn "Неверный выбор" ;;
         esac
