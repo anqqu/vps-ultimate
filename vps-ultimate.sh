@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.9"
+ULTIMATE_VERSION="1.9.1"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -2188,17 +2188,20 @@ _f2b_remove() {
     ok "Fail2Ban удалён"
 }
 
-# --- Статический блок-лист (fail2ban + nftables) ---------------------------
+# --- Статический блок-лист (nftables + systemd) ----------------------------
 # Источник списка: github.com/tread-lightly/CyberOK_Skipa_ips (CIDR).
 # Плюс сети ФГУП «ГРЧЦ» (AS61280, AS213853) из RIPE DB — там же нашлись /22,
 # которые в community-списке фигурируют как отдельные /24.
+#
+# Почему не jail fail2ban: баны fail2ban живут в памяти и пересоздаются по
+# логам, статический CIDR-список туда не помещается. Плюс сломанный jail
+# роняет весь fail2ban вместе с защитой SSH. Поэтому список грузит отдельный
+# oneshot-юнит systemd — он же поднимает таблицу при загрузке.
 _BL_URL="https://raw.githubusercontent.com/tread-lightly/CyberOK_Skipa_ips/main/lists/skipa_cidr.txt"
 _BL_FILE="/etc/vps-ultimate-blocklist.list"
-_BL_NFT="/etc/fail2ban/vps-blocklist.nft"
-_BL_JAIL="/etc/fail2ban/jail.d/vps-blocklist.local"
-_BL_FILTER="/etc/fail2ban/filter.d/vps-blocklist.conf"
-_BL_ACTION="/etc/fail2ban/action.d/vps-blocklist.conf"
-_BL_LOG="/var/log/vps-blocklist.log"
+_BL_NFT="/etc/vps-ultimate-blocklist.nft"
+_BL_UNIT="/etc/systemd/system/vps-blocklist.service"
+_BL_UNIT_NAME="vps-blocklist"
 _BL_TABLE="vps_block"
 
 # FGUP "GRCHC" — inetnum с org ORG-CSFG1-RIPE + анонсы AS61280/AS213853
@@ -2368,30 +2371,101 @@ _bl_valid() {
     return 1
 }
 
-_bl_add_line() {
+# Приводит адрес к форме CIDR: 1.2.3.4 -> 1.2.3.4/32, ::1 -> ::1/128
+_bl_norm() {
     local l="$1"
     _bl_valid "$l" || return 1
-    grep -qxF "$l" "$_BL_FILE" 2>/dev/null && return 0
-    echo "$l" >> "$_BL_FILE"
+    if [[ "$l" == *:* ]]; then
+        [[ "$l" != */* ]] && l="${l}/128"
+    else
+        [[ "$l" != */* ]] && l="${l}/32"
+    fi
+    printf '%s' "$l"
 }
 
-# Собирает /etc/fail2ban/vps-blocklist.nft из файла списка
-_bl_build_nft() {
-    [[ -s "$_BL_FILE" ]] || { err "Список пуст: ${_BL_FILE}"; return 1; }
-    local l v4=() v6=()
+_bl_ip2int() {
+    local IFS=. a b c d
+    read -r a b c d <<< "$1"
+    printf '%s' $(( (a << 24) | (b << 16) | (c << 8) | d ))
+}
+
+_bl_add_line() {
+    local l
+    l=$(_bl_norm "$1") || return 1
+    grep -qxF "$l" "$_BL_FILE" 2>/dev/null && return 1
+    printf '%s\n' "$l" >> "$_BL_FILE"
+    return 0
+}
+
+# Нормализует файл и убирает дубли: 1.2.3.4 и 1.2.3.4/32 — одна и та же сеть.
+# Без этого nft падает на "duplicate element" и таблица не создаётся.
+_bl_clean_file() {
+    [[ -f "$_BL_FILE" ]] || return 0
+    local l before after tmp
+    before=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_BL_FILE" 2>/dev/null) || before=0
+    tmp=$(mktemp) || return 1
     while IFS= read -r l; do
         l="${l%%#*}"
         l=$(printf '%s' "$l" | tr -d '[:space:]')
         [[ -z "$l" ]] && continue
-        _bl_valid "$l" || continue
-        if [[ "$l" == *:* ]]; then
-            [[ "$l" != */* ]] && l="${l}/128"
-            v6+=("$l")
-        else
-            [[ "$l" != */* ]] && l="${l}/32"
-            v4+=("$l")
-        fi
+        l=$(_bl_norm "$l") || continue
+        printf '%s\n' "$l" >> "$tmp"
     done < "$_BL_FILE"
+    if [[ -s "$tmp" ]]; then
+        sort -u "$tmp" -o "$tmp"
+        cat "$tmp" > "$_BL_FILE"
+    fi
+    rm -f "$tmp"
+    after=$(wc -l < "$_BL_FILE" 2>/dev/null)
+    after=$(printf '%s' "$after" | tr -cd '0-9')
+    [[ -n "$after" && "$before" != "$after" ]] && info "Список нормализован: ${before} → ${after} записей"
+    return 0
+}
+
+# Выкидывает сети, целиком вложенные в другие: nft не принимает пересечения
+# в set с flags interval ("conflicting intervals").
+_bl_prune_v4() {
+    local -a net=() bits=() num=() out=()
+    local l ip b
+    for l in "$@"; do
+        ip="${l%%/*}"; b="${l##*/}"
+        net+=("$l"); bits+=("$b"); num+=("$(_bl_ip2int "$ip")")
+    done
+    local i j b2 ki kb kn
+    for b2 in $(seq 0 32); do
+        for i in "${!net[@]}"; do
+            [[ "${bits[$i]}" -eq "$b2" ]] || continue
+            kn=0
+            for j in "${out[@]}"; do
+                kb="${bits[$j]}"
+                ki="${num[$j]}"
+                [[ "$kb" -gt "$b2" ]] && continue
+                if (( (num[i] >> (32 - kb)) == (ki >> (32 - kb)) )); then
+                    kn=1; break
+                fi
+            done
+            [[ "$kn" -eq 1 ]] && continue
+            out+=("$i")
+        done
+    done
+    for i in "${out[@]}"; do printf '%s\n' "${net[$i]}"; done
+}
+
+# Собирает /etc/vps-ultimate-blocklist.nft из файла списка
+_bl_build_nft() {
+    [[ -s "$_BL_FILE" ]] || { err "Список пуст: ${_BL_FILE}"; return 1; }
+    _bl_clean_file
+    local l v4=() v6=() pruned
+    while IFS= read -r l; do
+        [[ -z "$l" ]] && continue
+        _bl_valid "$l" || continue
+        if [[ "$l" == *:* ]]; then v6+=("$l"); else v4+=("$l"); fi
+    done < "$_BL_FILE"
+    if [[ ${#v4[@]} -gt 0 ]]; then
+        pruned=$(_bl_prune_v4 "${v4[@]}")
+        v4=()
+        while IFS= read -r l; do [[ -n "$l" ]] && v4+=("$l"); done <<< "$pruned"
+    fi
     [[ ${#v4[@]} -eq 0 && ${#v6[@]} -eq 0 ]] && { err "В списке нет валидных CIDR"; return 1; }
 
     mkdir -p "$(dirname "$_BL_NFT")" || return 1
@@ -2425,70 +2499,102 @@ _bl_emit_set() {
     echo "    }"
 }
 
-_bl_write_units() {
-    mkdir -p /etc/fail2ban/filter.d /etc/fail2ban/action.d /etc/fail2ban/jail.d || return 1
-    cat > "$_BL_FILTER" <<'EOF'
-[Definition]
-# Список статический: фильтр не должен ничего ловить из логов
-failregex = ^(?!x)x$
-ignoreregex =
+_bl_write_unit() {
+    local nftbin
+    nftbin=$(command -v nft 2>/dev/null)
+    nftbin=${nftbin:-/usr/sbin/nft}
+    mkdir -p "$(dirname "$_BL_UNIT")" || return 1
+    cat > "$_BL_UNIT" <<EOF
+[Unit]
+Description=VPS Ultimate static CIDR blocklist (nftables)
+Documentation=${_BL_URL}
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-${nftbin} delete table inet ${_BL_TABLE}
+ExecStart=${nftbin} -f ${_BL_NFT}
+ExecReload=-${nftbin} delete table inet ${_BL_TABLE}
+ExecReload=${nftbin} -f ${_BL_NFT}
+ExecStop=-${nftbin} delete table inet ${_BL_TABLE}
+
+[Install]
+WantedBy=multi-user.target
 EOF
-    cat > "$_BL_ACTION" <<'EOF'
-[Definition]
-# Действия обёрнуты в sh -c, чтобы ошибка nft никогда не ломала старт fail2ban
-actionstart = sh -c 'nft delete table inet vps_block 2>/dev/null; nft -f /etc/fail2ban/vps-blocklist.nft || echo "vps-blocklist: nft load failed"'
-actionstop  = sh -c 'nft delete table inet vps_block 2>/dev/null; exit 0'
-actionban   = sh -c 'nft add element inet vps_block block4 { <ip> } 2>/dev/null || nft add element inet vps_block block6 { <ip> } 2>/dev/null || exit 0'
-actionunban = sh -c 'nft delete element inet vps_block block4 { <ip> } 2>/dev/null || nft delete element inet vps_block block6 { <ip> } 2>/dev/null || exit 0'
-EOF
-    touch "$_BL_LOG"
-    cat > "$_BL_JAIL" <<'EOF'
-[vps-blocklist]
-enabled  = true
-filter   = vps-blocklist
-action   = vps-blocklist
-backend  = polling
-logpath  = /var/log/vps-blocklist.log
-maxretry = 1
-findtime = 86400
-bantime  = -1
-EOF
+}
+
+# Убирает файлы от версии 1.8, где список висел на jail fail2ban
+_bl_drop_legacy() {
+    local f removed=0
+    for f in /etc/fail2ban/jail.d/vps-blocklist.local \
+             /etc/fail2ban/filter.d/vps-blocklist.conf \
+             /etc/fail2ban/action.d/vps-blocklist.conf \
+             /etc/fail2ban/vps-blocklist.nft; do
+        [[ -f "$f" ]] || continue
+        rm -f "$f" && removed=$((removed+1))
+        info "Удалён устаревший файл: ${f}"
+    done
+    # если fail2ban всё-таки жив — перечитываем конфиг, чтобы выкинуть старый jail
+    if [[ "$removed" -gt 0 ]]; then
+        if systemctl is-active --quiet fail2ban 2>/dev/null; then
+            systemctl reload fail2ban >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1
+        elif command -v fail2ban-client >/dev/null 2>&1; then
+            warn "Fail2Ban установлен, но не запущен — проверь: systemctl status fail2ban"
+        fi
+    fi
+    return 0
 }
 
 _bl_reload() {
-    if systemctl is-active --quiet fail2ban 2>/dev/null; then
-        systemctl reload fail2ban >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1
-    else
-        systemctl start fail2ban >/dev/null 2>&1
-    fi
-    sleep 1
+    systemctl daemon-reload >/dev/null 2>&1 || true
+    systemctl enable "${_BL_UNIT_NAME}" >/dev/null 2>&1 || true
+    systemctl restart "${_BL_UNIT_NAME}" >/dev/null 2>&1 || true
 }
 
 _bl_verify() {
-    local c4 c6 rc=0
+    local c4 c6 rc=0 st en
+    st=$(systemctl is-active "${_BL_UNIT_NAME}" 2>/dev/null)
+    en=$(systemctl is-enabled "${_BL_UNIT_NAME}" 2>/dev/null)
     if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
         c4=$(nft list set inet "${_BL_TABLE}" block4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]+)?' | wc -l)
         c6=$(nft list set inet "${_BL_TABLE}" block6 2>/dev/null | grep -oE '[0-9a-fA-F:]{6,}(/[0-9]+)?' | wc -l)
         ok "nft: активна, в сете ${c4} IPv4 / ${c6} IPv6"
     else
-        err "Таблица inet ${_BL_TABLE} не создана — journalctl -u fail2ban -n 30"
+        err "Таблица inet ${_BL_TABLE} не создана — journalctl -u ${_BL_UNIT_NAME} -n 30"
         rc=1
     fi
-    if fail2ban-client status vps-blocklist >/dev/null 2>&1; then
-        ok "Jail vps-blocklist активен"
+    if [[ "$st" == "active" ]]; then
+        ok "Юнит ${_BL_UNIT_NAME}: ${st}, автозапуск: ${en:-?}"
     else
-        warn "Jail vps-blocklist не запустился — journalctl -u fail2ban -n 30"
+        warn "Юнит ${_BL_UNIT_NAME} не активен — journalctl -u ${_BL_UNIT_NAME} -n 30"
         rc=1
     fi
     return $rc
 }
 
 _bl_apply() {
+    if ! command -v nft >/dev/null 2>&1; then
+        info "Ставим nftables..."
+        pkg_install nftables >/dev/null 2>&1 || { err "Не удалось поставить nftables"; return 1; }
+    fi
     _bl_build_nft || return 1
-    _bl_write_units || return 1
-    # применяем сразу, не дожидаясь reload: если fail2ban не поднимется, блок всё равно встанет
+    _bl_write_unit || return 1
+    _bl_drop_legacy
+
+    local errtmp
+    errtmp=$(mktemp)
     nft delete table inet "${_BL_TABLE}" 2>/dev/null || true
-    nft -f "$_BL_NFT" 2>/dev/null || warn "nft не смог загрузить правила — смотри: nft -f ${_BL_NFT}"
+    if ! nft -f "$_BL_NFT" 2>"$errtmp"; then
+        err "nft не смог загрузить правила:"
+        sed -n '1,5p' "$errtmp" | sed 's/^/    /'
+        rm -f "$errtmp"
+        return 1
+    fi
+    rm -f "$errtmp"
     _bl_reload
     _bl_verify
 }
@@ -2496,25 +2602,20 @@ _bl_apply() {
 _bl_seed() {
     mkdir -p "$(dirname "$_BL_FILE")"
     touch "$_BL_FILE"
+    _bl_clean_file
     local l added=0
     while IFS= read -r l; do
         [[ -z "$l" ]] && continue
-        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; added=$((added+1)); }
+        _bl_add_line "$l" && added=$((added+1))
     done < <(_bl_builtin_list)
     for l in "${_BL_GRCHC[@]}"; do
-        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; added=$((added+1)); }
+        _bl_add_line "$l" && added=$((added+1))
     done
     echo "$added"
 }
 
 _bl_enable() {
     sep; echo -e "${BOLD}🚫 Статический блок-лист${RESET}"; sep
-    command -v fail2ban-client >/dev/null 2>&1 || { err "Сначала установи Fail2Ban (пункт 1)"; return 1; }
-    if ! command -v nft >/dev/null 2>&1; then
-        info "Ставим nftables..."
-        pkg_install nftables >/dev/null 2>&1 || { err "Не удалось поставить nftables"; return 1; }
-    fi
-
     echo -e "  ${DIM}Список сканеров Skipa / CyberOK:${RESET} ${DIM}github.com/tread-lightly/CyberOK_Skipa_ips${RESET}"
     echo -e "  ${DIM}Плюс сети ФГУП «ГРЧЦ» из RIPE DB (AS61280, AS213853)${RESET}"
     echo ""
@@ -2523,7 +2624,8 @@ _bl_enable() {
     for g in "${_BL_GRCHC[@]}"; do echo -e "    ${RED}✗${RESET} ${g}"; done
     echo ""
     echo -e "  ${DIM}Блокировка в nftables-сете: 1 правило, поиск O(1), CPU не грузит.${RESET}"
-    echo -e "  ${DIM}Fail2Ban поднимает её при каждом старте.${RESET}"
+    echo -e "  ${DIM}Юнит systemd ${_BL_UNIT_NAME} поднимает её при каждой загрузке.${RESET}"
+    echo -e "  ${DIM}Fail2Ban не затрагивается — защита SSH не пострадает.${RESET}"
     echo ""
     read -rp "  Включить? [y/N]: " c
     [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено"; return; }
@@ -2551,13 +2653,14 @@ _bl_update() {
     fi
     [[ -s "$tmp" ]] || { err "Пустой ответ"; rm -f "$tmp"; return 1; }
 
+    _bl_clean_file
     local l n=0 bad=0
     while IFS= read -r l; do
         l="${l%%#*}"
         l=$(printf '%s' "$l" | tr -d '[:space:]')
         [[ -z "$l" ]] && continue
         if ! _bl_valid "$l"; then bad=$((bad+1)); continue; fi
-        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; n=$((n+1)); }
+        _bl_add_line "$l" && n=$((n+1))
     done < "$tmp"
     rm -f "$tmp"
     ok "Новых записей: ${n}"
@@ -2575,10 +2678,10 @@ _bl_add_custom() {
     cidr=$(printf '%s' "$cidr" | tr -d '[:space:]')
     _bl_valid "$cidr" || { err "Неверный формат: ${cidr}"; return 1; }
     [[ -f "$_BL_FILE" ]] || { warn "Блок-лист не включён — сначала пункт 1"; return 1; }
-    grep -qxF "$cidr" "$_BL_FILE" 2>/dev/null && { warn "Уже есть в списке"; return; }
-    echo "$cidr" >> "$_BL_FILE"
+    _bl_clean_file
+    if ! _bl_add_line "$cidr"; then warn "Уже есть в списке"; return; fi
     _bl_apply || return 1
-    ok "Добавлен: ${cidr}"
+    ok "Добавлен: $(_bl_norm "$cidr")"
 }
 
 _bl_show() {
@@ -2594,11 +2697,15 @@ _bl_show() {
     echo -e "  Файл: ${_BL_FILE}"
     echo -e "  Записей: ${total}  ${DIM}(IPv4 ${v4}, IPv6 ${v6})${RESET}"
     echo ""
+    echo -e "  Юнит: ${_BL_UNIT_NAME} — $(systemctl is-active "${_BL_UNIT_NAME}" 2>/dev/null || echo unknown), автозапуск: $(systemctl is-enabled "${_BL_UNIT_NAME}" 2>/dev/null || echo unknown)"
     if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
-        echo -e "  ${GREEN}✓${RESET} nft-таблица ${_BL_TABLE} активна"
-        nft list set inet "${_BL_TABLE}" block4 2>/dev/null | sed -n '1,6p' | sed 's/^/    /'
+        local e4 e6
+        e4=$(nft list set inet "${_BL_TABLE}" block4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]+)?' | wc -l)
+        e6=$(nft list set inet "${_BL_TABLE}" block6 2>/dev/null | grep -oE '[0-9a-fA-F:]{6,}(/[0-9]+)?' | wc -l)
+        echo -e "  ${GREEN}✓${RESET} nft-таблица ${_BL_TABLE} активна: ${e4} IPv4 / ${e6} IPv6"
+        echo -e "  ${DIM}(в сете меньше, чем строк в файле: вложенные сети схлопнуты)${RESET}"
     else
-        echo -e "  ${YELLOW}○${RESET} nft-таблица не активна (fail2ban не запущен?)"
+        echo -e "  ${YELLOW}○${RESET} nft-таблица не активна — systemctl start ${_BL_UNIT_NAME}"
     fi
     echo ""
     echo -e "  ${BOLD}Сети ГРЧЦ в списке:${RESET}"
@@ -2613,12 +2720,13 @@ _bl_show() {
 }
 
 _bl_disable() {
-    warn "Снимет nft-таблицу и jail. Файл ${_BL_FILE} останется."
+    warn "Снимет nft-таблицу и юнит. Файл ${_BL_FILE} останется."
     read -rp "  Продолжить? [y/N]: " c
     [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено"; return; }
-    rm -f "$_BL_JAIL"
+    systemctl disable --now "${_BL_UNIT_NAME}" >/dev/null 2>&1 || true
+    rm -f "$_BL_UNIT"
+    systemctl daemon-reload >/dev/null 2>&1 || true
     nft delete table inet "${_BL_TABLE}" 2>/dev/null || true
-    _bl_reload
     ok "Блок-лист выключен"
 }
 
@@ -2633,10 +2741,11 @@ menu_blocklist() {
         local n=0
         [[ -f "$_BL_FILE" ]] && n=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_BL_FILE" 2>/dev/null) || n=0
         if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
-            ok "Активен, записей: ${n}"
+            ok "Активен, записей в файле: ${n}"
         else
             warn "Не активен"
         fi
+        echo -e "  ${DIM}Юнит: ${_BL_UNIT_NAME} ($(systemctl is-enabled "${_BL_UNIT_NAME}" 2>/dev/null || echo не установлен))${RESET}"
         echo ""
         sep
         echo -e "  ${GREEN}1)${RESET} 🚫 Включить ${DIM}(встроенный снимок + сети ГРЧЦ)${RESET}"
@@ -2860,7 +2969,7 @@ menu_fail2ban() {
         echo -e "  ${GREEN}3)${RESET} 🔢 Попыток до бана   ${DIM}(maxretry)${RESET}"
         echo -e "  ${GREEN}4)${RESET} 🔍 Окно поиска       ${DIM}(findtime)${RESET}"
         echo -e "  ${GREEN}5)${RESET} 📊 Статус и забаненные IP"
-        echo -e "  ${GREEN}6)${RESET} 🚫 Статический блок-лист ${DIM}(Skipa / CyberOK / ГРЧЦ)${RESET}"
+        echo -e "  ${GREEN}6)${RESET} 🚫 Статический блок-лист ${DIM}(nftables + systemd)${RESET}"
         echo -e "  ${GREEN}7)${RESET} 🤖 Защита от сканеров"
         echo -e "  ${RED}8)${RESET} 🗑️  Удалить Fail2Ban"
         sep
