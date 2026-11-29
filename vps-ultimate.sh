@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.7"
+ULTIMATE_VERSION="1.8"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -2188,6 +2188,480 @@ _f2b_remove() {
     ok "Fail2Ban удалён"
 }
 
+# --- Статический блок-лист (fail2ban + nftables) ---------------------------
+# Источник списка: github.com/tread-lightly/CyberOK_Skipa_ips (CIDR).
+# Плюс сети ФГУП «ГРЧЦ» (AS61280, AS213853) из RIPE DB — там же нашлись /22,
+# которые в community-списке фигурируют как отдельные /24.
+_BL_URL="https://raw.githubusercontent.com/tread-lightly/CyberOK_Skipa_ips/main/lists/skipa_cidr.txt"
+_BL_FILE="/etc/vps-ultimate-blocklist.list"
+_BL_NFT="/etc/fail2ban/vps-blocklist.nft"
+_BL_JAIL="/etc/fail2ban/jail.d/vps-blocklist.local"
+_BL_FILTER="/etc/fail2ban/filter.d/vps-blocklist.conf"
+_BL_ACTION="/etc/fail2ban/action.d/vps-blocklist.conf"
+_BL_LOG="/var/log/vps-blocklist.log"
+_BL_TABLE="vps_block"
+
+# FGUP "GRCHC" — inetnum с org ORG-CSFG1-RIPE + анонсы AS61280/AS213853
+_BL_GRCHC=(
+    "185.224.228.0/22"
+    "195.209.120.0/22"
+    "212.192.156.0/22"
+    "62.76.98.0/24"
+    "2a0c:a9c7:156::/48"
+    "2a0c:a9c7:157::/48"
+    "2a0c:a9c7:158::/48"
+)
+
+# Снимок CIDR-листа на 2026-11-29 (обновляется пунктом «Обновить с GitHub»).
+# Записи 185.224.228.0/24, 185.224.230.0/24, 212.192.158.0/24 и 62.76.98.0/24
+# сюда не включены — они целиком покрыты сетями ГРЧЦ ниже.
+_bl_builtin_list() {
+    cat <<'BLEOF'
+5.143.224.100/30
+5.143.224.104/30
+85.142.100.0/24
+92.38.153.0/24
+188.68.217.207
+212.41.12.45
+212.41.12.46
+212.41.12.47
+212.41.12.48
+212.41.13.23
+212.41.13.24
+212.41.13.25
+31.131.251.106
+31.131.251.235
+31.131.255.205
+31.131.255.206
+31.131.255.207
+31.131.255.208
+31.131.255.209
+31.131.255.210
+31.131.255.211
+31.131.255.212
+31.131.255.240
+37.9.13.54
+37.9.13.84
+37.9.13.105
+37.9.13.217
+45.146.167.56
+45.146.167.68
+45.146.167.105
+45.146.167.237
+45.92.176.94
+45.92.176.129
+45.92.176.143
+45.92.176.144
+45.92.176.145
+45.92.177.113
+45.92.177.127
+45.92.177.237
+45.93.20.45
+45.93.20.79
+45.93.20.103
+45.93.20.104
+45.93.20.109
+45.93.20.126
+45.93.20.148
+45.93.20.229
+62.84.116.11
+62.84.116.13
+62.84.116.34
+62.84.116.219
+62.84.116.237
+77.223.102.84
+77.223.102.101
+77.223.102.191
+77.223.103.45
+77.223.103.53
+94.26.228.205
+95.143.190.169
+95.143.190.179
+95.143.191.147
+95.143.191.223
+95.143.191.245
+45.141.86.171
+77.223.120.227
+194.26.25.137
+82.148.21.205
+94.26.228.18
+5.188.159.228
+80.249.131.92
+94.25.46.114
+95.167.197.242
+95.167.199.34
+95.167.199.90
+95.167.200.10
+176.208.65.146
+176.208.67.114
+176.211.48.242
+178.185.170.42
+178.185.216.114
+178.185.234.162
+178.185.235.58
+178.185.238.154
+178.185.238.178
+178.185.241.114
+176.211.56.130
+176.211.103.178
+92.124.109.218
+85.175.69.50
+95.167.62.66
+176.100.243.247
+176.208.69.226
+176.208.70.162
+176.208.79.82
+176.210.118.218
+176.211.46.130
+176.211.47.122
+176.211.51.218
+178.185.133.251
+178.185.202.130
+178.185.202.162
+178.185.228.58
+178.185.235.74
+178.185.239.50
+178.185.239.58
+178.185.241.98
+212.164.59.250
+213.59.217.242
+217.65.82.18
+85.175.147.234
+91.122.177.241
+95.167.133.10
+95.167.148.18
+95.167.186.2
+95.167.198.186
+95.167.62.82
+95.167.82.26
+95.167.87.66
+95.189.36.106
+80.93.187.17
+5.178.87.167
+5.159.97.203
+188.246.224.80
+45.92.176.205
+193.168.46.143
+212.67.10.218
+212.67.11.128
+212.67.11.136
+212.67.11.167
+212.67.11.227
+212.67.11.233
+212.67.11.234
+212.67.11.37
+62.113.99.65
+176.211.103.202
+212.41.26.138
+92.223.103.144
+212.41.10.41
+89.169.28.210
+89.169.28.191
+89.169.28.214
+BLEOF
+}
+
+_bl_valid() {
+    local l="$1"
+    [[ "$l" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]] && return 0
+    [[ "$l" == *:* && "$l" =~ ^[0-9a-fA-F:]+(/[0-9]{1,3})?$ ]] && return 0
+    return 1
+}
+
+_bl_add_line() {
+    local l="$1"
+    _bl_valid "$l" || return 1
+    grep -qxF "$l" "$_BL_FILE" 2>/dev/null && return 0
+    echo "$l" >> "$_BL_FILE"
+}
+
+# Собирает /etc/fail2ban/vps-blocklist.nft из файла списка
+_bl_build_nft() {
+    [[ -s "$_BL_FILE" ]] || { err "Список пуст: ${_BL_FILE}"; return 1; }
+    local l v4=() v6=()
+    while IFS= read -r l; do
+        l="${l%%#*}"
+        l=$(printf '%s' "$l" | tr -d '[:space:]')
+        [[ -z "$l" ]] && continue
+        _bl_valid "$l" || continue
+        if [[ "$l" == *:* ]]; then
+            [[ "$l" != */* ]] && l="${l}/128"
+            v6+=("$l")
+        else
+            [[ "$l" != */* ]] && l="${l}/32"
+            v4+=("$l")
+        fi
+    done < "$_BL_FILE"
+    [[ ${#v4[@]} -eq 0 && ${#v6[@]} -eq 0 ]] && { err "В списке нет валидных CIDR"; return 1; }
+
+    mkdir -p "$(dirname "$_BL_NFT")" || return 1
+    {
+        echo "table inet ${_BL_TABLE} {"
+        _bl_emit_set block4 ipv4_addr "${v4[@]}"
+        _bl_emit_set block6 ipv6_addr "${v6[@]}"
+        echo "    chain input {"
+        echo "        type filter hook input priority -10; policy accept;"
+        [[ ${#v4[@]} -gt 0 ]] && echo "        ip saddr @block4 drop"
+        [[ ${#v6[@]} -gt 0 ]] && echo "        ip6 saddr @block6 drop"
+        echo "    }"
+        echo "}"
+    } > "$_BL_NFT"
+    ok "Правила nft: ${#v4[@]} IPv4 + ${#v6[@]} IPv6"
+}
+
+_bl_emit_set() {
+    local name="$1" type="$2"; shift 2
+    [[ $# -eq 0 ]] && return 0
+    echo "    set ${name} {"
+    echo "        type ${type}"
+    echo "        flags interval"
+    echo "        elements = {"
+    local i=0 n=$#
+    for i in "$@"; do
+        n=$((n-1))
+        [[ $n -gt 0 ]] && echo "            ${i}," || echo "            ${i}"
+    done
+    echo "        }"
+    echo "    }"
+}
+
+_bl_write_units() {
+    mkdir -p /etc/fail2ban/filter.d /etc/fail2ban/action.d /etc/fail2ban/jail.d || return 1
+    cat > "$_BL_FILTER" <<'EOF'
+[Definition]
+# Список статический: фильтр не должен ничего ловить из логов
+failregex = ^(?!x)x$
+ignoreregex =
+EOF
+    cat > "$_BL_ACTION" <<'EOF'
+[Definition]
+# Действия обёрнуты в sh -c, чтобы ошибка nft никогда не ломала старт fail2ban
+actionstart = sh -c 'nft delete table inet vps_block 2>/dev/null; nft -f /etc/fail2ban/vps-blocklist.nft || echo "vps-blocklist: nft load failed"'
+actionstop  = sh -c 'nft delete table inet vps_block 2>/dev/null; exit 0'
+actionban   = sh -c 'nft add element inet vps_block block4 { <ip> } 2>/dev/null || nft add element inet vps_block block6 { <ip> } 2>/dev/null || exit 0'
+actionunban = sh -c 'nft delete element inet vps_block block4 { <ip> } 2>/dev/null || nft delete element inet vps_block block6 { <ip> } 2>/dev/null || exit 0'
+EOF
+    touch "$_BL_LOG"
+    cat > "$_BL_JAIL" <<'EOF'
+[vps-blocklist]
+enabled  = true
+filter   = vps-blocklist
+action   = vps-blocklist
+backend  = polling
+logpath  = /var/log/vps-blocklist.log
+maxretry = 1
+findtime = 86400
+bantime  = -1
+EOF
+}
+
+_bl_reload() {
+    if systemctl is-active --quiet fail2ban 2>/dev/null; then
+        systemctl reload fail2ban >/dev/null 2>&1 || systemctl restart fail2ban >/dev/null 2>&1
+    else
+        systemctl start fail2ban >/dev/null 2>&1
+    fi
+    sleep 1
+}
+
+_bl_verify() {
+    local c4 c6 rc=0
+    if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+        c4=$(nft list set inet "${_BL_TABLE}" block4 2>/dev/null | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]+)?' | wc -l)
+        c6=$(nft list set inet "${_BL_TABLE}" block6 2>/dev/null | grep -oE '[0-9a-fA-F:]{6,}(/[0-9]+)?' | wc -l)
+        ok "nft: активна, в сете ${c4} IPv4 / ${c6} IPv6"
+    else
+        err "Таблица inet ${_BL_TABLE} не создана — journalctl -u fail2ban -n 30"
+        rc=1
+    fi
+    if fail2ban-client status vps-blocklist >/dev/null 2>&1; then
+        ok "Jail vps-blocklist активен"
+    else
+        warn "Jail vps-blocklist не запустился — journalctl -u fail2ban -n 30"
+        rc=1
+    fi
+    return $rc
+}
+
+_bl_apply() {
+    _bl_build_nft || return 1
+    _bl_write_units || return 1
+    # применяем сразу, не дожидаясь reload: если fail2ban не поднимется, блок всё равно встанет
+    nft delete table inet "${_BL_TABLE}" 2>/dev/null || true
+    nft -f "$_BL_NFT" 2>/dev/null || warn "nft не смог загрузить правила — смотри: nft -f ${_BL_NFT}"
+    _bl_reload
+    _bl_verify
+}
+
+_bl_seed() {
+    mkdir -p "$(dirname "$_BL_FILE")"
+    touch "$_BL_FILE"
+    local l added=0
+    while IFS= read -r l; do
+        [[ -z "$l" ]] && continue
+        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; added=$((added+1)); }
+    done < <(_bl_builtin_list)
+    for l in "${_BL_GRCHC[@]}"; do
+        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; added=$((added+1)); }
+    done
+    echo "$added"
+}
+
+_bl_enable() {
+    sep; echo -e "${BOLD}🚫 Статический блок-лист${RESET}"; sep
+    command -v fail2ban-client >/dev/null 2>&1 || { err "Сначала установи Fail2Ban (пункт 1)"; return 1; }
+    if ! command -v nft >/dev/null 2>&1; then
+        info "Ставим nftables..."
+        pkg_install nftables >/dev/null 2>&1 || { err "Не удалось поставить nftables"; return 1; }
+    fi
+
+    echo -e "  ${DIM}Список сканеров Skipa / CyberOK:${RESET} ${DIM}github.com/tread-lightly/CyberOK_Skipa_ips${RESET}"
+    echo -e "  ${DIM}Плюс сети ФГУП «ГРЧЦ» из RIPE DB (AS61280, AS213853)${RESET}"
+    echo ""
+    echo -e "  ${BOLD}Сети ГРЧЦ:${RESET}"
+    local g
+    for g in "${_BL_GRCHC[@]}"; do echo -e "    ${RED}✗${RESET} ${g}"; done
+    echo ""
+    echo -e "  ${DIM}Блокировка в nftables-сете: 1 правило, поиск O(1), CPU не грузит.${RESET}"
+    echo -e "  ${DIM}Fail2Ban поднимает её при каждом старте.${RESET}"
+    echo ""
+    read -rp "  Включить? [y/N]: " c
+    [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено"; return; }
+
+    local added
+    added=$(_bl_seed)
+    info "Добавлено записей: ${added}"
+    _bl_apply || return 1
+    ok "Блок-лист включён"
+    echo -e "  ${DIM}Файл списка: ${_BL_FILE}${RESET}"
+    echo -e "  ${DIM}Проверить: nft list set inet ${_BL_TABLE} block4${RESET}"
+}
+
+_bl_update() {
+    sep; echo -e "${BOLD}🔄 Обновление списка с GitHub${RESET}"; sep
+    command -v curl >/dev/null 2>&1 || command -v wget >/dev/null 2>&1 \
+        || { err "Нужен curl или wget"; return 1; }
+    [[ -f "$_BL_FILE" ]] || { warn "Блок-лист не включён — сначала пункт 1"; return 1; }
+    local tmp; tmp=$(mktemp) || return 1
+    info "Скачиваем ${_BL_URL}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --max-time 30 "$_BL_URL" -o "$tmp" || { err "Не удалось скачать"; rm -f "$tmp"; return 1; }
+    else
+        wget -q -T 30 -O "$tmp" "$_BL_URL" || { err "Не удалось скачать"; rm -f "$tmp"; return 1; }
+    fi
+    [[ -s "$tmp" ]] || { err "Пустой ответ"; rm -f "$tmp"; return 1; }
+
+    local l n=0 bad=0
+    while IFS= read -r l; do
+        l="${l%%#*}"
+        l=$(printf '%s' "$l" | tr -d '[:space:]')
+        [[ -z "$l" ]] && continue
+        if ! _bl_valid "$l"; then bad=$((bad+1)); continue; fi
+        grep -qxF "$l" "$_BL_FILE" 2>/dev/null || { echo "$l" >> "$_BL_FILE"; n=$((n+1)); }
+    done < "$tmp"
+    rm -f "$tmp"
+    ok "Новых записей: ${n}"
+    [[ "$bad" -gt 0 ]] && warn "Пропущено невалидных строк: ${bad}"
+
+    for l in "${_BL_GRCHC[@]}"; do _bl_add_line "$l"; done
+    _bl_apply || return 1
+    ok "Список обновлён и применён"
+}
+
+_bl_add_custom() {
+    echo ""
+    read -rp "  IP или CIDR (пример: 1.2.3.0/24): " cidr
+    [[ -z "$cidr" ]] && { info "Отменено"; return; }
+    cidr=$(printf '%s' "$cidr" | tr -d '[:space:]')
+    _bl_valid "$cidr" || { err "Неверный формат: ${cidr}"; return 1; }
+    [[ -f "$_BL_FILE" ]] || { warn "Блок-лист не включён — сначала пункт 1"; return 1; }
+    grep -qxF "$cidr" "$_BL_FILE" 2>/dev/null && { warn "Уже есть в списке"; return; }
+    echo "$cidr" >> "$_BL_FILE"
+    _bl_apply || return 1
+    ok "Добавлен: ${cidr}"
+}
+
+_bl_show() {
+    sep; echo -e "${BOLD}📋 Статический блок-лист${RESET}"; sep
+    if [[ ! -s "$_BL_FILE" ]]; then
+        warn "Список не создан — включи пунктом 1"
+        return
+    fi
+    local total v4 v6
+    total=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_BL_FILE" 2>/dev/null) || total=0
+    v6=$(grep -c ':' "$_BL_FILE" 2>/dev/null) || v6=0
+    v4=$(( total - v6 ))
+    echo -e "  Файл: ${_BL_FILE}"
+    echo -e "  Записей: ${total}  ${DIM}(IPv4 ${v4}, IPv6 ${v6})${RESET}"
+    echo ""
+    if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+        echo -e "  ${GREEN}✓${RESET} nft-таблица ${_BL_TABLE} активна"
+        nft list set inet "${_BL_TABLE}" block4 2>/dev/null | sed -n '1,6p' | sed 's/^/    /'
+    else
+        echo -e "  ${YELLOW}○${RESET} nft-таблица не активна (fail2ban не запущен?)"
+    fi
+    echo ""
+    echo -e "  ${BOLD}Сети ГРЧЦ в списке:${RESET}"
+    local g
+    for g in "${_BL_GRCHC[@]}"; do
+        if grep -qxF "$g" "$_BL_FILE" 2>/dev/null; then
+            echo -e "    ${GREEN}✓${RESET} ${g}"
+        else
+            echo -e "    ${YELLOW}○${RESET} ${g}"
+        fi
+    done
+}
+
+_bl_disable() {
+    warn "Снимет nft-таблицу и jail. Файл ${_BL_FILE} останется."
+    read -rp "  Продолжить? [y/N]: " c
+    [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено"; return; }
+    rm -f "$_BL_JAIL"
+    nft delete table inet "${_BL_TABLE}" 2>/dev/null || true
+    _bl_reload
+    ok "Блок-лист выключен"
+}
+
+menu_blocklist() {
+    while true; do
+        clear
+        echo ""
+        echo -e "${CYAN}${BOLD}╔═════════════════════════════════════════════╗${RESET}"
+        echo -e "${CYAN}${BOLD}║   🚫 Статический блок-лист CIDR             ║${RESET}"
+        echo -e "${CYAN}${BOLD}╚═════════════════════════════════════════════╝${RESET}"
+        echo ""
+        local n=0
+        [[ -f "$_BL_FILE" ]] && n=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_BL_FILE" 2>/dev/null) || n=0
+        if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+            ok "Активен, записей: ${n}"
+        else
+            warn "Не активен"
+        fi
+        echo ""
+        sep
+        echo -e "  ${GREEN}1)${RESET} 🚫 Включить ${DIM}(встроенный снимок + сети ГРЧЦ)${RESET}"
+        echo -e "  ${GREEN}2)${RESET} 🔄 Обновить с GitHub"
+        echo -e "  ${GREEN}3)${RESET} ➕ Добавить свой IP / CIDR"
+        echo -e "  ${GREEN}4)${RESET} 📋 Показать список"
+        echo -e "  ${RED}5)${RESET} 🗑️  Выключить"
+        sep
+        echo -e "  ${YELLOW}0)${RESET} ← Назад"
+        echo ""
+        read -rp "  Выбери [0-5]: " ch
+        echo ""
+        case "$ch" in
+            1) _bl_enable      ;;
+            2) _bl_update      ;;
+            3) _bl_add_custom  ;;
+            4) _bl_show        ;;
+            5) _bl_disable     ;;
+            0) return          ;;
+            *) warn "Неверный выбор" ;;
+        esac
+        pause
+    done
+}
+
 # --- Защита от сканеров ---------------------------------------------------
 _SCANNER_LIST="/etc/vps-ultimate-scanners.list"
 _SCANNER_BUILTIN=(
@@ -2379,12 +2853,13 @@ menu_fail2ban() {
         echo -e "  ${GREEN}3)${RESET} 🔢 Попыток до бана   ${DIM}(maxretry)${RESET}"
         echo -e "  ${GREEN}4)${RESET} 🔍 Окно поиска       ${DIM}(findtime)${RESET}"
         echo -e "  ${GREEN}5)${RESET} 📊 Статус и забаненные IP"
-        echo -e "  ${GREEN}6)${RESET} 🤖 Защита от сканеров"
-        echo -e "  ${RED}7)${RESET} 🗑️  Удалить Fail2Ban"
+        echo -e "  ${GREEN}6)${RESET} 🚫 Статический блок-лист ${DIM}(Skipa / CyberOK / ГРЧЦ)${RESET}"
+        echo -e "  ${GREEN}7)${RESET} 🤖 Защита от сканеров"
+        echo -e "  ${RED}8)${RESET} 🗑️  Удалить Fail2Ban"
         sep
         echo -e "  ${YELLOW}0)${RESET} ← Назад"
         echo ""
-        read -rp "  Выбери [0-7]: " ch
+        read -rp "  Выбери [0-8]: " ch
         echo ""
         case "$ch" in
             1) _f2b_install      ;;
@@ -2392,8 +2867,9 @@ menu_fail2ban() {
             3) _f2b_set_maxretry ;;
             4) _f2b_set_findtime ;;
             5) _f2b_status       ;;
-            6) menu_scanner      ;;
-            7) _f2b_remove       ;;
+            6) menu_blocklist    ;;
+            7) menu_scanner      ;;
+            8) _f2b_remove       ;;
             0) return            ;;
             *) warn "Неверный выбор" ;;
         esac
@@ -2691,6 +3167,13 @@ fn_status() {
         _row "Fail2Ban" ok "активен (забанено: ${ban:-0})"
     else
         _row "Fail2Ban" warn "не активен"
+    fi
+    if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+        local bln=0
+        [[ -f "$_BL_FILE" ]] && bln=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_BL_FILE" 2>/dev/null)
+        _row "Блок-лист" ok "активен (${bln:-0} CIDR)"
+    else
+        _row "Блок-лист" warn "не активен"
     fi
     echo ""; sep
 }

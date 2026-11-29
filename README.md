@@ -109,6 +109,43 @@ node.example.com {
 
 `flush_interval -1` отключает буферизацию (нужно для XHTTP), `versions h2c 2` — HTTP/2 без TLS до Xray. Остальные запросы уходят в `file_server`, то есть на заглушку.
 
+## Блок-лист сканеров (fail2ban + nftables)
+
+Раздел **Безопасность → Fail2Ban → 6) Статический блок-лист**.
+
+Источник CIDR: [tread-lightly/CyberOK_Skipa_ips](https://github.com/tread-lightly/CyberOK_Skipa_ips) — адреса сканеров CyberOK Skipa и связанных сетей. Плюс сети **ФГУП «ГРЧЦ»**, которые нашлись в RIPE DB по организации `ORG-CSFG1-RIPE` (AS61280 и AS213853):
+
+| Сеть | Что это |
+|---|---|
+| `185.224.228.0/22` | CMU_GRCHC (228–231) |
+| `195.209.120.0/22` | CMU_GRCHC (120–123) |
+| `212.192.156.0/22` | CMU_GRCHC (156–159) |
+| `62.76.98.0/24` | AS213853 |
+| `2a0c:a9c7:156::/48` и ещё 2 | IPv6-анонсы AS61280 |
+
+В community-списке эти сети перечислены отдельными `/24` (например `212.192.158.0/24`), хотя по RIPE ГРЧЦ принадлежат целые `/22` — поэтому блокируется диапазон шире.
+
+**Как устроено.** Статический список — это не баны fail2ban, а `nftables`-сет с `flags interval` и одним правилом `drop` в `input` (priority −10). Поиск O(1), CPU не грузит, 148 записей — ничто. Jail `vps-blocklist` нужен только чтобы поднимать таблицу при каждом старте fail2ban:
+
+```bash
+nft list set inet vps_block block4     # что заблокировано
+fail2ban-client status vps-blocklist   # что jail жив
+```
+
+Пункты меню:
+
+| # | Действие |
+|---|---|
+| 1 | Включить — встроенный снимок (145 IPv4 + 3 IPv6) |
+| 2 | Обновить с GitHub — докачивает новые CIDR из репозитория |
+| 3 | Добавить свой IP / CIDR |
+| 4 | Показать список и состояние |
+| 5 | Выключить — снимает таблицу и jail, файл списка остаётся |
+
+Файлы: `/etc/vps-ultimate-blocklist.list` (список), `/etc/fail2ban/vps-blocklist.nft` (правила), `jail.d/`, `filter.d/`, `action.d/vps-blocklist.conf`.
+
+⚠️ Список community-проекта, не официальный. Диапазоны меняются — обновляй пунктом 2. Блокируются и публичные сайты ГРЧЦ: для ноды это не важно, но если с сервера что-то ходит в их сеть — учти.
+
 ## XanMod: важное изменение репозитория
 
 Старая строка не работает (404):
@@ -138,6 +175,8 @@ NODE_PORT                порт из панели, открывается в U
 /etc/sysctl.d/99-xanmod.conf        BBR / TFO / MSS / IPv6
 /etc/sysctl.d/99-vps-proxy.conf     прокси-тюнинг
 /etc/vps-ultimate-scanners.list     блокируемые диапазоны
+/etc/vps-ultimate-blocklist.list    статический блок-лист CIDR (Skipa / ГРЧЦ)
+/etc/fail2ban/vps-blocklist.nft     nftables-правила блок-листа
 /etc/fail2ban/jail.local            Fail2Ban
 /opt/remnanode/                     docker-compose ноды
 /opt/caddy/                         Caddyfile + site-заглушка
