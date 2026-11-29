@@ -2,6 +2,8 @@
 
 Единый скрипт для настройки Linux VPS: ядро XanMod, сетевой тюнинг, RemnaNode, защита от сканеров, работа с системой.
 
+**Репозиторий:** https://github.com/anqqu/vps-ultimate
+
 Объединяет два прежних проекта:
 
 | Было | Стало |
@@ -18,12 +20,12 @@
 
 ```bash
 # вариант 1: скачать и запустить
-curl -fsSL https://raw.githubusercontent.com/anqqu/optimizer/main/vps-ultimate.sh -o /root/vps-ultimate.sh
+curl -fsSL https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh -o /root/vps-ultimate.sh
 chmod +x /root/vps-ultimate.sh
 bash /root/vps-ultimate.sh
 
 # вариант 2: запуск через пайп (скрипт сам перезапустится с tty)
-curl -fsSL https://raw.githubusercontent.com/anqqu/optimizer/main/vps-ultimate.sh | bash
+curl -fsSL https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh | bash
 ```
 
 При первом запуске скрипт сам создаёт команду **`vps`** в `/usr/local/bin/vps`.
@@ -34,7 +36,7 @@ vps
 ```
 
 Обёртка каждый раз скачивает свежую версию скрипта из `ULTIMATE_URL`
-(по умолчанию `https://raw.githubusercontent.com/anqqu/optimizer/main/vps-ultimate.sh`).
+(по умолчанию `https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh`).
 
 Переопределить адрес или имя команды можно переменными окружения:
 
