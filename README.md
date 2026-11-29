@@ -44,8 +44,8 @@ vps
 | 2 | SSL (Certbot) | Hysteria2, VLESS + TLS |
 | 3 | Caddy | XHTTP, авто-TLS, сайт-заглушка |
 | 4 | Caddy-сертификаты | Caddy выдаёт сертификат, нода берёт те же ключи: Hysteria2 + VLESS/TLS + XHTTP |
-| 5 | Добавить SSL | к уже установленной ноде |
-| 6 | Заглушка | 9 шаблонов: виджеты (статус, Minecraft, CS2, мониторинг), nginx, лендинг, блог, пустая; или свой HTML файлом/по URL |
+| 5 | Добавить SSL | к уже работающей ноде: Certbot (порт 80) **или** Caddy (ставится сам, порт 80 не нужен) — на выбор |
+| 6 | Заглушка | 9 шаблонов: виджеты (статус, Minecraft, CS2, мониторинг), nginx, лендинг, блог, пустая; или свой HTML файлом/по URL. Путь XHTTP подбирается под тему страницы |
 | 7–11 | Управление | обновить, логи, стоп, старт, удалить |
 
 В варианте 4 Caddy кладёт сертификаты в docker-том `caddy_caddy_data`, который монтируется в ноду как `/caddy_certs:ro`. После установки скрипт печатает готовый блок для панели Remnawave:
@@ -58,6 +58,56 @@ vps
 ```
 
 Продление сертификата делает сам Caddy — Certbot и cron не нужны.
+
+Так как Caddy занимает `443/tcp` (TLS-ALPN, XHTTP, заглушка), инбаунды распределяются так:
+
+| Инбаунд | Порт | Кто держит TLS |
+|---|---|---|
+| Hysteria2 | 443/udp | нода (файлы из `/caddy_certs`) |
+| VLESS + TLS | 8443/tcp | нода (файлы из `/caddy_certs`) |
+| VLESS + XHTTP | 127.0.0.1:10085 | Caddy на 443 |
+
+Нужен VLESS+TLS именно на 443/tcp — тогда Caddy на 443 ставить нельзя, бери вариант с Certbot (пункт 2 или 5 → Certbot).
+
+### Путь XHTTP под заглушку
+
+После выбора заглушки скрипт предлагает пути, которые логично смотрятся на этой странице:
+
+| Заглушка | Предлагаемые пути |
+|---|---|
+| Service Status | `/api/v1/telemetry`, `/api/v1/health`, `/api/v1/events` |
+| Minecraft | `/api/v1/status`, `/api/server/status`, `/api/v1/players` |
+| CS2 | `/api/v1/players`, `/api/server/query`, `/api/v1/scoreboard` |
+| Мониторинг | `/api/v1/metrics`, `/metrics/api/query`, `/api/v1/telemetry` |
+| nginx / пустая | `/api/v1/ping`, `/api/v1/health`, `/api/v1/telemetry` |
+| Лендинг | `/api/contact`, `/api/v1/lead`, `/api/v1/quote` |
+| Блог | `/api/v1/posts`, `/api/search`, `/api/v1/feed` |
+
+Можно ввести свой путь. Caddyfile получается такой:
+
+```caddyfile
+{
+    servers {
+        protocols h1 h2
+    }
+}
+
+node.example.com {
+    # Проксируем секретный путь в локальный Xray
+    reverse_proxy /api/v1/telemetry* 127.0.0.1:10085 {
+        flush_interval -1
+        transport http {
+            versions h2c 2
+        }
+    }
+
+    # Всё остальное — заглушка
+    root * /srv/site
+    file_server
+}
+```
+
+`flush_interval -1` отключает буферизацию (нужно для XHTTP), `versions h2c 2` — HTTP/2 без TLS до Xray. Остальные запросы уходят в `file_server`, то есть на заглушку.
 
 ## XanMod: важное изменение репозитория
 

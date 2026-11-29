@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.4"
+ULTIMATE_VERSION="1.6"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -762,7 +762,7 @@ p{color:#94a3b8;font-size:1rem}
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Service Status"
+    _STUB_NAME="Service Status"; _STUB_ID=1
 }
 
 _stub_nginx() {
@@ -792,7 +792,7 @@ Commercial support is available at
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Welcome to nginx"
+    _STUB_NAME="Welcome to nginx"; _STUB_ID=5
 }
 
 _stub_landing() {
@@ -835,7 +835,7 @@ footer{border-top:1px solid #e5e7eb;padding:1.5rem;text-align:center;color:#9ca3
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Лендинг компании"
+    _STUB_NAME="Лендинг компании"; _STUB_ID=6
 }
 
 _stub_blog() {
@@ -872,7 +872,7 @@ code{background:#f3f4f6;padding:.1rem .35rem;border-radius:4px;font-size:.9em}
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Статья в блоге"
+    _STUB_NAME="Статья в блоге"; _STUB_ID=7
 }
 
 _stub_empty() {
@@ -887,7 +887,7 @@ _stub_empty() {
 <body></body>
 </html>
 STUBEOF
-    _STUB_NAME="Пустая страница"
+    _STUB_NAME="Пустая страница"; _STUB_ID=8
 }
 
 _stub_game_mc() {
@@ -971,7 +971,7 @@ body{min-height:100vh;display:flex;align-items:center;justify-content:center;pad
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Игровой сервер (Minecraft)"
+    _STUB_NAME="Игровой сервер (Minecraft)"; _STUB_ID=2
 }
 
 _stub_game_cs() {
@@ -1068,7 +1068,7 @@ body{min-height:100vh;display:flex;align-items:center;justify-content:center;pad
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Игровой сервер (CS2)"
+    _STUB_NAME="Игровой сервер (CS2)"; _STUB_ID=3
 }
 
 _stub_dash() {
@@ -1160,7 +1160,7 @@ h1{font-size:1.15rem;font-weight:600}
 </body>
 </html>
 STUBEOF
-    _STUB_NAME="Панель мониторинга"
+    _STUB_NAME="Панель мониторинга"; _STUB_ID=4
 }
 
 _stub_custom() {
@@ -1179,7 +1179,7 @@ _stub_custom() {
     if ! grep -qi '<html\|<!doctype\|<body' "${CADDY_DIR}/site/index.html" 2>/dev/null; then
         warn "Похоже, это не HTML — проверь содержимое"
     fi
-    _STUB_NAME="Свой HTML"
+    _STUB_NAME="Свой HTML"; _STUB_ID=0
 }
 
 _pick_stub_page() {
@@ -1232,6 +1232,113 @@ fn_caddy_stub() {
     else
         warn "Caddy не запущен: cd ${CADDY_DIR} && docker compose up -d"
     fi
+
+    # путь XHTTP мог перестать сочетаться с новой страницей
+    local cf="${CADDY_DIR}/Caddyfile" domain port cur email c
+    if [[ -f "$cf" ]] && grep -q '127\.0\.0\.1:' "$cf" 2>/dev/null; then
+        domain=$(grep -E '^[A-Za-z0-9._-]+ \{' "$cf" 2>/dev/null | head -1 | awk '{print $1}')
+        port=$(grep -oE '127\.0\.0\.1:[0-9]+' "$cf" 2>/dev/null | head -1 | cut -d: -f2)
+        cur=$(grep -oE 'reverse_proxy [^ ]+' "$cf" 2>/dev/null | head -1 | awk '{print $2}')
+        cur="${cur%\*}"
+        email=$(grep -E '^[[:space:]]+email ' "$cf" 2>/dev/null | head -1 | awk '{print $2}')
+        if [[ -n "$domain" && -n "$port" ]]; then
+            echo ""
+            info "Текущий XHTTP: ${cur:-?} → 127.0.0.1:${port}"
+            read -rp "  Подобрать путь под новую заглушку? [y/N]: " c
+            if [[ "$c" =~ ^[Yy]$ ]]; then
+                _pick_xhttp_path
+                _write_caddyfile "$domain" "$email" "$XHTTP_PATH" "$port"
+                if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx caddy; then
+                    if docker compose -f "${CADDY_DIR}/docker-compose.yml" exec -T caddy \
+                            caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+                        ok "Caddy перечитал конфиг"
+                    else
+                        docker compose -f "${CADDY_DIR}/docker-compose.yml" restart caddy >/dev/null 2>&1 \
+                            && ok "Caddy перезапущен"
+                    fi
+                fi
+                warn "Обнови path в инбаунде VLESS+XHTTP в панели: ${XHTTP_PATH}"
+            fi
+        fi
+    fi
+}
+
+# Правдоподобные пути XHTTP под выбранную заглушку
+_xhttp_path_suggestions() {
+    case "${_STUB_ID:-1}" in
+        2) printf '%s\n' "/api/v1/status" "/api/server/status" "/api/v1/players" ;;
+        3) printf '%s\n' "/api/v1/players" "/api/server/query" "/api/v1/scoreboard" ;;
+        4) printf '%s\n' "/api/v1/metrics" "/metrics/api/query" "/api/v1/telemetry" ;;
+        5) printf '%s\n' "/api/v1/ping" "/api/v1/health" "/api/v1/telemetry" ;;
+        6) printf '%s\n' "/api/contact" "/api/v1/lead" "/api/v1/quote" ;;
+        7) printf '%s\n' "/api/v1/posts" "/api/search" "/api/v1/feed" ;;
+        *) printf '%s\n' "/api/v1/telemetry" "/api/v1/health" "/api/v1/events" ;;
+    esac
+}
+
+# Спрашивает путь XHTTP, подставляя варианты под тему заглушки
+_pick_xhttp_path() {
+    local def="${1:-}" ch i=1 p
+    local -a paths=()
+    mapfile -t paths < <(_xhttp_path_suggestions)
+    [[ -z "$def" ]] && def="${paths[0]}"
+    echo ""
+    sep
+    echo -e "  ${BOLD}Путь XHTTP${RESET} ${DIM}— маскируется под запросы заглушки${RESET}"
+    for p in "${paths[@]}"; do
+        echo -e "  ${GREEN}${i})${RESET} ${CYAN}${p}${RESET}"
+        i=$(( i + 1 ))
+    done
+    echo -e "  ${GREEN}${i})${RESET} Свой путь"
+    read -rp "  Выбери [1-${i}, Enter — ${def}]: " ch
+    ch="${ch:-1}"
+    if [[ "$ch" =~ ^[0-9]+$ ]] && (( ch >= 1 && ch < i )); then
+        XHTTP_PATH="${paths[$(( ch - 1 ))]}"
+    elif [[ "$ch" == "$i" ]]; then
+        read -rp "  Свой путь [/api/v1/telemetry]: " XHTTP_PATH
+        XHTTP_PATH="${XHTTP_PATH:-$def}"
+    else
+        warn "Неверный выбор — беру ${def}"
+        XHTTP_PATH="$def"
+    fi
+    [[ "$XHTTP_PATH" != /* ]] && XHTTP_PATH="/${XHTTP_PATH}"
+    XHTTP_PATH="${XHTTP_PATH%/}"
+    [[ -z "$XHTTP_PATH" ]] && XHTTP_PATH="/api/v1/telemetry"
+    ok "Путь XHTTP: ${XHTTP_PATH}"
+}
+
+# Генерирует Caddyfile: секретный путь → Xray (h2c, без буферизации), остальное — заглушка
+_write_caddyfile() {
+    local domain="$1" email="${2:-}" path="${3:-}" port="${4:-}" cf="${CADDY_DIR}/Caddyfile"
+    [[ -f "$cf" ]] && cp -a "$cf" "${cf}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    {
+        echo "{"
+        [[ -n "$email" ]] && echo "    email ${email}"
+        cat <<'GLOBALEOF'
+    # h3 выключен → 443/udp свободен для Hysteria2
+    servers {
+        protocols h1 h2
+    }
+}
+GLOBALEOF
+        echo ""
+        echo "${domain} {"
+        if [[ -n "$path" && -n "$port" ]]; then
+            echo "    # Проксируем секретный путь в локальный Xray"
+            echo "    reverse_proxy ${path}* 127.0.0.1:${port} {"
+            echo "        flush_interval -1"
+            echo "        transport http {"
+            echo "            versions h2c 2"
+            echo "        }"
+            echo "    }"
+            echo ""
+        fi
+        echo "    # Всё остальное — заглушка"
+        echo "    root * /srv/site"
+        echo "    file_server"
+        echo "}"
+    } > "$cf"
+    ok "Caddyfile создан"
 }
 
 fn_node_install_plain() {
@@ -1296,9 +1403,8 @@ EOF
     ok "Сертификат получен: $DOMAIN"
 
     info "Шаг 5/7: compose ноды с монтированием сертификатов"
-    _write_node_compose "
-    volumes:
-      - '/opt/certbot/certs:/etc/letsencrypt:ro'"
+    _write_node_compose "" "    volumes:
+      - '${CERTBOT_DIR}/certs:/etc/letsencrypt:ro'"
 
     info "Шаг 6/7: Автообновление сертификата"
     cat > "${CERTBOT_DIR}/renew.sh" <<'RENEWEOF'
@@ -1342,9 +1448,6 @@ fn_node_install_caddy() {
     echo ""
     read -rp "  Домен (node.example.com): " DOMAIN
     while [[ -z "$DOMAIN" ]]; do warn "Домен не может быть пустым"; read -rp "  Домен: " DOMAIN; done
-    read -rp "  Секретный путь XHTTP [/api/v1/telemetry]: " XHTTP_PATH
-    XHTTP_PATH="${XHTTP_PATH:-/api/v1/telemetry}"
-    [[ "$XHTTP_PATH" != /* ]] && XHTTP_PATH="/${XHTTP_PATH}"
     read -rp "  Внутренний порт Xray [10085]: " XRAY_PORT
     XRAY_PORT="${XRAY_PORT:-10085}"
     while [[ ! "$XRAY_PORT" =~ ^[0-9]+$ ]]; do
@@ -1353,23 +1456,10 @@ fn_node_install_caddy() {
 
     info "Шаг 3/8: Сайт-заглушка"
     _pick_stub_page 1
+    _pick_xhttp_path
 
     info "Шаг 4/8: Caddyfile"
-    cat > "${CADDY_DIR}/Caddyfile" <<EOF
-{
-    # h3 отключён → 443/udp остаётся свободным для Hysteria2
-    servers {
-        protocols h1 h2
-    }
-}
-
-${DOMAIN} {
-    reverse_proxy ${XHTTP_PATH}* 127.0.0.1:${XRAY_PORT}
-    root * /srv/site
-    file_server
-}
-EOF
-    ok "Caddyfile создан"
+    _write_caddyfile "$DOMAIN" "" "$XHTTP_PATH" "$XRAY_PORT"
 
     info "Шаг 5/8: compose для Caddy"
     cat > "${CADDY_DIR}/docker-compose.yml" <<EOF
@@ -1387,8 +1477,11 @@ services:
 
 volumes:
   caddy_data:
+    name: caddy_caddy_data
   caddy_config:
+    name: caddy_caddy_config
 EOF
+    docker volume create caddy_caddy_data >/dev/null 2>&1 || true
     ok "compose Caddy создан"
 
     info "Шаг 6/8: compose для ноды"
@@ -1434,6 +1527,162 @@ _caddy_wait_cert() {
     return 1
 }
 
+# Добавляет домен в Caddyfile, если его там нет, и перечитывает конфиг
+_caddy_ensure_site() {
+    local domain="$1" path="${2:-}" port="${3:-}" cf="${CADDY_DIR}/Caddyfile"
+    [[ -f "$cf" ]] || return 1
+    grep -qF "$domain" "$cf" 2>/dev/null && return 0
+    warn "Домена ${domain} нет в Caddyfile"
+    read -rp "  Добавить сайт ${domain} в Caddy? [Y/n]: " c
+    [[ "$c" =~ ^[Nn]$ ]] && { info "Отменено"; return 1; }
+    cp -a "$cf" "${cf}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    {
+        echo ""
+        echo "${domain} {"
+        if [[ -n "$path" && -n "$port" ]]; then
+            echo "    # Проксируем секретный путь в локальный Xray"
+            echo "    reverse_proxy ${path}* 127.0.0.1:${port} {"
+            echo "        flush_interval -1"
+            echo "        transport http {"
+            echo "            versions h2c 2"
+            echo "        }"
+            echo "    }"
+            echo ""
+        fi
+        echo "    # Всё остальное — заглушка"
+        echo "    root * /srv/site"
+        echo "    file_server"
+        echo "}"
+    } >> "$cf"
+    docker compose -f "${CADDY_DIR}/docker-compose.yml" up -d >/dev/null 2>&1 || true
+    if docker compose -f "${CADDY_DIR}/docker-compose.yml" exec -T caddy \
+            caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+        ok "Caddy перечитал конфиг"
+    else
+        docker compose -f "${CADDY_DIR}/docker-compose.yml" restart caddy >/dev/null 2>&1 || true
+        ok "Caddy перезапущен"
+    fi
+    return 0
+}
+
+# Перезаписывает compose ноды, монтируя том сертификатов Caddy
+_node_compose_caddy() {
+    _write_node_compose "" "    volumes:
+      - caddy_caddy_data:/caddy_certs:ro
+
+volumes:
+  caddy_caddy_data:
+    external: true"
+}
+
+# Печатает готовый JSON для панели Remnawave + подсказки по инбаундам
+_print_cert_json() {
+    local domain="$1" certdir="$2"
+    local xport="${3:-}" xpath="${4:-}"
+    local keyfile certfile
+    # если не передали — пробуем вытащить из Caddyfile
+    if [[ -z "$xport" && -f "${CADDY_DIR}/Caddyfile" ]]; then
+        xport=$(grep -oE '127\.0\.0\.1:[0-9]+' "${CADDY_DIR}/Caddyfile" 2>/dev/null | head -1 | cut -d: -f2)
+        xpath=$(grep -oE 'reverse_proxy [^ ]+' "${CADDY_DIR}/Caddyfile" 2>/dev/null | head -1 | awk '{print $2}')
+        xpath="${xpath%\*}"
+    fi
+    keyfile="/caddy_certs${certdir#/data}/${domain}.key"
+    certfile="/caddy_certs${certdir#/data}/${domain}.crt"
+    echo ""
+    echo -e "${GREEN}${BOLD}════════════════ Сертификат для панели Remnawave ════════════${RESET}"
+    cat <<CERTEOF
+{
+  "keyFile": "${keyfile}",
+  "certificateFile": "${certfile}"
+}
+CERTEOF
+    echo -e "${GREEN}${BOLD}═════════════════════════════════════════════════════════════${RESET}"
+    echo ""
+    echo -e "  ${BOLD}Инбаунды (серверная часть на этой ноде):${RESET}"
+    echo -e "    ${CYAN}Hysteria2${RESET}      ${CYAN}443${RESET} udp, SNI ${CYAN}${domain}${RESET}, сертификат выше"
+    echo -e "    ${CYAN}VLESS + TLS${RESET}    ${CYAN}8443${RESET} tcp, SNI ${CYAN}${domain}${RESET}, сертификат выше"
+    if [[ -n "$xport" ]]; then
+        echo -e "    ${CYAN}VLESS + XHTTP${RESET}  ${CYAN}127.0.0.1:${xport}${RESET}, path ${CYAN}${xpath:-/}${RESET}, security ${CYAN}none${RESET} — наружу через Caddy"
+    fi
+    echo ""
+    echo -e "  ${DIM}443/tcp занят Caddy (TLS-ALPN + XHTTP + заглушка), поэтому VLESS+TLS — на 8443.${RESET}"
+    echo -e "  ${DIM}Нужен VLESS+TLS именно на 443/tcp? Тогда Caddy на 443 поднимать нельзя —${RESET}"
+    echo -e "  ${DIM}используй вариант с Certbot (пункт 2 или 5 → Certbot).${RESET}"
+}
+
+# Создаёт Caddy с нуля, если его ещё нет (домен + заглушка + том)
+_caddy_bootstrap() {
+    local domain="$1" email="$2" want_xhttp="${3:-0}" port="${4:-10085}" path="${5:-}"
+    mkdir -p "${CADDY_DIR}/site" || return 1
+    if [[ ! -f "${CADDY_DIR}/site/index.html" ]]; then
+        _pick_stub_page 1
+    fi
+    if [[ ! -f "${CADDY_DIR}/Caddyfile" ]]; then
+        if [[ "$want_xhttp" == "1" ]]; then
+            [[ -z "$path" ]] && _pick_xhttp_path
+            _write_caddyfile "$domain" "$email" "$path" "$port"
+        else
+            _write_caddyfile "$domain" "$email" "" ""
+        fi
+    fi
+    if [[ ! -f "${CADDY_DIR}/docker-compose.yml" ]]; then
+        cat > "${CADDY_DIR}/docker-compose.yml" <<EOF
+services:
+  caddy:
+    image: caddy:latest
+    container_name: caddy
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+    name: caddy_caddy_data
+  caddy_config:
+    name: caddy_caddy_config
+EOF
+        ok "compose Caddy создан"
+    fi
+    docker volume create caddy_caddy_data >/dev/null 2>&1 || true
+    return 0
+}
+
+# Готовит сертификат силами Caddy и переключает ноду на его файлы
+_node_ssl_from_caddy() {
+    local domain="$1" xpath="${2:-}" xport="${3:-}" certdir
+    # 443/tcp должен быть свободен: Caddy займёт его под TLS-ALPN и сайт
+    if ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx caddy; then
+        if command -v ss >/dev/null 2>&1 && ss -ltnH 'sport = :443' 2>/dev/null | grep -q .; then
+            warn "443/tcp уже занят другим процессом"
+            ss -ltnp 'sport = :443' 2>/dev/null | tail -n +2 | head -3
+            echo -e "  ${DIM}Caddy не сможет получить сертификат по TLS-ALPN.${RESET}"
+            read -rp "  Всё равно продолжить? [y/N]: " c
+            [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено — выбери Certbot"; return 1; }
+        fi
+    fi
+    _caddy_ensure_site "$domain" "$xpath" "$xport" || return 1
+    docker volume create caddy_caddy_data >/dev/null 2>&1 || true
+    info "Запускаем Caddy..."
+    docker compose -f "${CADDY_DIR}/docker-compose.yml" up -d >/dev/null 2>&1 || true
+    info "Ждём сертификат (до 2.5 мин)..."
+    if certdir=$(_caddy_wait_cert "$domain" 150); then
+        ok "Сертификат выпущен"
+    else
+        warn "Файлы пока не видны — проверь: docker logs caddy"
+        certdir="/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${domain}"
+    fi
+    _node_compose_caddy
+    ok "compose обновлён: caddy_caddy_data → /caddy_certs:ro"
+    docker compose -f "${REMNA_DIR}/docker-compose.yml" up -d >/dev/null 2>&1 \
+        && ok "Нода перезапущена с сертификатами Caddy" \
+        || { err "Нода не запустилась"; return 1; }
+    _print_cert_json "$domain" "$certdir" "$xport" "$xpath"
+}
+
 fn_node_install_caddy_certs() {
     sep; echo -e "${BOLD}🧩 RemnaNode + Caddy-сертификаты${RESET}"; sep
     echo -e "  ${DIM}Caddy берёт сертификат по TLS-ALPN (порт 80 не нужен) и отдаёт заглушку,${RESET}"
@@ -1454,9 +1703,6 @@ fn_node_install_caddy_certs() {
     while [[ -z "$DOMAIN" ]]; do warn "Домен не может быть пустым"; read -rp "  Домен: " DOMAIN; done
     read -rp "  Email для Let's Encrypt (Enter — без него): " EMAIL
     [[ -n "$EMAIL" && ! "$EMAIL" =~ ^[^@]+@[^@]+\.[^@]+$ ]] && { warn "Некорректный email — пропускаем"; EMAIL=""; }
-    read -rp "  Секретный путь XHTTP [/api/v1/telemetry]: " XHTTP_PATH
-    XHTTP_PATH="${XHTTP_PATH:-/api/v1/telemetry}"
-    [[ "$XHTTP_PATH" != /* ]] && XHTTP_PATH="/${XHTTP_PATH}"
     read -rp "  Внутренний порт Xray [10085]: " XRAY_PORT
     XRAY_PORT="${XRAY_PORT:-10085}"
     while [[ ! "$XRAY_PORT" =~ ^[0-9]+$ ]]; do
@@ -1465,26 +1711,10 @@ fn_node_install_caddy_certs() {
 
     info "Шаг 3/9: Сайт-заглушка"
     _pick_stub_page 1
+    _pick_xhttp_path
 
     info "Шаг 4/9: Caddyfile"
-    {
-        echo "{"
-        [[ -n "$EMAIL" ]] && echo "    email ${EMAIL}"
-        cat <<'GLOBALEOF'
-    # h3 выключен → 443/udp свободен для Hysteria2
-    servers {
-        protocols h1 h2
-    }
-}
-GLOBALEOF
-        echo ""
-        echo "${DOMAIN} {"
-        echo "    reverse_proxy ${XHTTP_PATH}* 127.0.0.1:${XRAY_PORT}"
-        echo "    root * /srv/site"
-        echo "    file_server"
-        echo "}"
-    } > "${CADDY_DIR}/Caddyfile"
-    ok "Caddyfile создан"
+    _write_caddyfile "$DOMAIN" "$EMAIL" "$XHTTP_PATH" "$XRAY_PORT"
 
     info "Шаг 5/9: compose для Caddy (том с фиксированным именем)"
     cat > "${CADDY_DIR}/docker-compose.yml" <<EOF
@@ -1510,54 +1740,32 @@ EOF
     ok "compose Caddy создан"
 
     info "Шаг 6/9: compose ноды с томом сертификатов"
-    _write_node_compose "" "    volumes:
-      - caddy_caddy_data:/caddy_certs:ro
-
-volumes:
-  caddy_caddy_data:
-    external: true"
+    _node_compose_caddy
     ok "Том caddy_caddy_data → /caddy_certs:ro"
 
     info "Шаг 7/9: Запуск Caddy"
     cd "$CADDY_DIR" && docker compose up -d && ok "Caddy запущен" || { err "Caddy не запустился"; return 1; }
 
     info "Шаг 8/9: Ждём сертификат (до 2 мин)..."
-    local certdir keyfile certfile
+    local certdir
     if certdir=$(_caddy_wait_cert "$DOMAIN" 120); then
         ok "Сертификат выпущен"
     else
         warn "Файлы сертификата пока не видны — проверь логи: docker logs caddy"
         certdir="/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${DOMAIN}"
     fi
-    keyfile="/caddy_certs${certdir#/data}/${DOMAIN}.key"
-    certfile="/caddy_certs${certdir#/data}/${DOMAIN}.crt"
 
     info "Шаг 9/9: Запуск ноды"
     cd "$REMNA_DIR" && docker compose up -d && ok "Нода запущена" || { err "Нода не запустилась"; return 1; }
 
-    echo ""
-    echo -e "${GREEN}${BOLD}════════════════ Сертификат для панели Remnawave ════════════${RESET}"
-    cat <<CERTEOF
-{
-  "keyFile": "${keyfile}",
-  "certificateFile": "${certfile}"
-}
-CERTEOF
-    echo -e "${GREEN}${BOLD}═════════════════════════════════════════════════════════════${RESET}"
-    echo ""
-    echo -e "  ${BOLD}Инбаунды в панели (серверная часть на этой ноде):${RESET}"
-    echo -e "    ${CYAN}Hysteria2${RESET}      port ${CYAN}443${RESET} udp, SNI ${CYAN}${DOMAIN}${RESET}, сертификат выше"
-    echo -e "    ${CYAN}VLESS + TLS${RESET}    port ${CYAN}443${RESET} tcp, SNI ${CYAN}${DOMAIN}${RESET}, ALPN ${CYAN}h2,http/1.1${RESET}, сертификат выше"
-    echo -e "    ${CYAN}VLESS + XHTTP${RESET}  ${CYAN}127.0.0.1:${XRAY_PORT}${RESET}, path ${CYAN}${XHTTP_PATH}${RESET}, security ${CYAN}none${RESET}"
-    echo -e "    ${DIM}XHTTP наружу отдаёт Caddy на ${DOMAIN}, клиенты: 443 + TLS + h2${RESET}"
-    echo ""
-    warn "UFW: нужны и 443/tcp, и 443/udp (Hysteria2). Продление сертификата — сам Caddy"
+    _print_cert_json "$DOMAIN" "$certdir" "$XRAY_PORT" "$XHTTP_PATH"
+    warn "UFW: нужны 443/tcp, 443/udp (Hysteria2) и 8443/tcp (VLESS+TLS)"
 }
 
 fn_node_upgrade_ssl() {
     sep; echo -e "${BOLD}🔐 Добавление SSL к существующей ноде${RESET}"; sep
     [[ -f "${REMNA_DIR}/docker-compose.yml" ]] || { err "Нода не установлена"; return 1; }
-    if grep -q 'letsencrypt' "${REMNA_DIR}/docker-compose.yml" 2>/dev/null; then
+    if grep -qE 'letsencrypt|caddy_certs' "${REMNA_DIR}/docker-compose.yml" 2>/dev/null; then
         warn "SSL уже прописан в compose ноды"
         read -rp "  Перепривязать другой домен? [y/N]: " c
         [[ "$c" =~ ^[Yy]$ ]] || { info "Отменено"; return; }
@@ -1569,12 +1777,42 @@ fn_node_upgrade_ssl() {
     info "Найдено: NODE_PORT=${NODE_PORT}"
 
     echo ""
+    echo -e "  ${BOLD}Способ получения сертификата:${RESET}"
+    echo -e "  ${GREEN}1)${RESET} Certbot ${DIM}(нужен порт 80; VLESS+TLS может слушать 443/tcp)${RESET}"
+    echo -e "  ${GREEN}2)${RESET} Caddy ${DIM}(ставится сам; порт 80 не нужен, но 443/tcp займёт Caddy)${RESET}"
+    echo -e "  ${YELLOW}0)${RESET} Оставить как есть ${DIM}(ничего не менять)${RESET}"
+    read -rp "  Выбери [0-2]: " ssl_method
+    case "$ssl_method" in
+        0) info "Оставили как есть"; return 0 ;;
+        1|2) ;;
+        *) warn "Неверный выбор"; return 1 ;;
+    esac
+
+    echo ""
     read -rp "  Домен: " DOMAIN
     while [[ -z "$DOMAIN" ]]; do warn "Домен не может быть пустым"; read -rp "  Домен: " DOMAIN; done
     read -rp "  Email для Let's Encrypt: " EMAIL
     while [[ -z "$EMAIL" || ! "$EMAIL" =~ ^[^@]+@[^@]+\.[^@]+$ ]]; do
         warn "Некорректный email"; read -rp "  Email: " EMAIL
     done
+
+    if [[ "$ssl_method" == "2" ]]; then
+        local want_xhttp=0 xport=10085 xpath=""
+        if ! grep -q 'reverse_proxy' "${CADDY_DIR}/Caddyfile" 2>/dev/null; then
+            echo ""
+            read -rp "  Добавить в Caddy проксирование XHTTP-пути (для VLESS+XHTTP)? [y/N]: " c
+            if [[ "$c" =~ ^[Yy]$ ]]; then
+                want_xhttp=1
+                read -rp "  Внутренний порт Xray [10085]: " xport
+                [[ "$xport" =~ ^[0-9]+$ ]] || xport=10085
+            fi
+        fi
+        _caddy_bootstrap "$DOMAIN" "$EMAIL" "$want_xhttp" "$xport" || return 1
+        [[ "$want_xhttp" == "1" ]] && xpath="${XHTTP_PATH:-}"
+        _node_ssl_from_caddy "$DOMAIN" "$xpath" "$xport" && ok "SSL через Caddy готов" || return 1
+        info "Certbot и cron не нужны — продлением занимается Caddy"
+        return 0
+    fi
 
     info "Останавливаем ноду (порт 80 должен быть свободен)"
     docker compose -f "${REMNA_DIR}/docker-compose.yml" down >/dev/null 2>&1 || true
@@ -1608,9 +1846,8 @@ EOF
     fi
     ok "Сертификат получен: $DOMAIN"
 
-    _write_node_compose "
-    volumes:
-      - '/opt/certbot/certs:/etc/letsencrypt:ro'"
+    _write_node_compose "" "    volumes:
+      - '${CERTBOT_DIR}/certs:/etc/letsencrypt:ro'"
     ok "compose обновлён"
 
     cat > "${CERTBOT_DIR}/renew.sh" <<'RENEWEOF'
@@ -2543,10 +2780,10 @@ menu_node() {
         echo -e "  ${GREEN}2)${RESET} 🔒 Нода + SSL ${DIM}(Certbot: Hysteria2, VLESS+TLS)${RESET}"
         echo -e "  ${GREEN}3)${RESET} 🌐 Нода + Caddy ${DIM}(XHTTP, авто-TLS, заглушка)${RESET} ${GREEN}← хит${RESET}"
         echo -e "  ${GREEN}4)${RESET} 🧩 Нода + Caddy-сертификаты ${DIM}(Hysteria2 + VLESS/TLS + XHTTP)${RESET}"
-        echo -e "  ${GREEN}5)${RESET} 🔐 Добавить SSL к существующей ноде"
+        echo -e "  ${GREEN}5)${RESET} 🔐 Добавить SSL к ноде ${DIM}(Certbot или Caddy)${RESET}"
         echo ""
         echo -e "  ${BOLD}Управление:${RESET}"
-        echo -e "  ${GREEN}6)${RESET} 🖼️  Сменить заглушку ${DIM}(9 шаблонов / свой HTML)${RESET}"
+        echo -e "  ${GREEN}6)${RESET} 🖼️  Сменить заглушку ${DIM}(9 шаблонов / свой HTML / путь XHTTP)${RESET}"
         echo -e "  ${GREEN}7)${RESET} 🔄 Обновить ноду / Caddy"
         echo -e "  ${GREEN}8)${RESET} 📋 Логи"
         echo -e "  ${GREEN}9)${RESET} 🛑 Остановить"
