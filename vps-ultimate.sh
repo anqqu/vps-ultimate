@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.0"
+ULTIMATE_VERSION="1.1"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -684,7 +684,7 @@ _ask_node_params() {
 }
 
 _write_node_compose() {
-    local extra_vol="${1:-}"
+    local extra_env="${1:-}" extra_tail="${2:-}"
     cat > "${REMNA_DIR}/docker-compose.yml" <<EOF
 services:
   remnanode:
@@ -701,7 +701,8 @@ services:
         hard: 1048576
     environment:
       - NODE_PORT=${NODE_PORT}
-      - SECRET_KEY=${SECRET_KEY}${extra_vol}
+      - SECRET_KEY=${SECRET_KEY}${extra_env}
+${extra_tail}
 EOF
 }
 
@@ -915,6 +916,159 @@ EOF
     echo -e "    ALPN:       ${CYAN}h2, http/1.1${RESET}"
     echo -e "    Fingerprint:${CYAN} chrome${RESET}"
     echo -e "${GREEN}${BOLD}═════════════════════════════════════════════════════════════${RESET}"
+}
+
+# --- Caddy выдаёт сертификат, нода использует те же PEM-файлы --------------
+# Caddy (TLS-ALPN на 443) + заглушка + XHTTP, а его data-том монтируется в ноду
+# как /caddy_certs: оттуда Hysteria2 и VLESS+TLS берут keyFile/certificateFile.
+# Certbot не нужен: продление делает сам Caddy.
+_caddy_wait_cert() {
+    local domain="$1" limit="${2:-120}" i=0 d
+    while [[ $i -lt $limit ]]; do
+        d=$(docker compose -f "${CADDY_DIR}/docker-compose.yml" exec -T caddy \
+                sh -c "ls -d /data/caddy/certificates/*/${domain} 2>/dev/null | head -1" 2>/dev/null \
+             | tr -d '\r' | tail -1)
+        if [[ -n "$d" ]]; then printf '%s' "$d"; return 0; fi
+        sleep 3; i=$(( i + 3 ))
+    done
+    return 1
+}
+
+fn_node_install_caddy_certs() {
+    sep; echo -e "${BOLD}🧩 RemnaNode + Caddy-сертификаты${RESET}"; sep
+    echo -e "  ${DIM}Caddy берёт сертификат по TLS-ALPN (порт 80 не нужен) и отдаёт заглушку,${RESET}"
+    echo -e "  ${DIM}нода получает его же файлы как /caddy_certs → Hysteria2 + VLESS/TLS + XHTTP${RESET}"
+    echo ""
+    info "Шаг 1/9: Docker"; check_docker || return 1
+    info "Шаг 2/9: Каталоги"
+    mkdir -p "$REMNA_DIR" "${CADDY_DIR}/site"; ok "Готово"
+
+    sep; echo -e "  ${DIM}Данные берутся в панели Remnawave${RESET}"; echo ""
+    _ask_node_params
+
+    sep
+    warn "A-запись домена должна указывать на IP этого сервера"
+    warn "Порт 80 не нужен: Caddy берёт сертификат через 443 (TLS-ALPN-01)"
+    echo ""
+    read -rp "  Домен (node.example.com): " DOMAIN
+    while [[ -z "$DOMAIN" ]]; do warn "Домен не может быть пустым"; read -rp "  Домен: " DOMAIN; done
+    read -rp "  Email для Let's Encrypt (Enter — без него): " EMAIL
+    [[ -n "$EMAIL" && ! "$EMAIL" =~ ^[^@]+@[^@]+\.[^@]+$ ]] && { warn "Некорректный email — пропускаем"; EMAIL=""; }
+    read -rp "  Секретный путь XHTTP [/api/v1/telemetry]: " XHTTP_PATH
+    XHTTP_PATH="${XHTTP_PATH:-/api/v1/telemetry}"
+    [[ "$XHTTP_PATH" != /* ]] && XHTTP_PATH="/${XHTTP_PATH}"
+    read -rp "  Внутренний порт Xray [10085]: " XRAY_PORT
+    XRAY_PORT="${XRAY_PORT:-10085}"
+    while [[ ! "$XRAY_PORT" =~ ^[0-9]+$ ]]; do
+        warn "Порт должен быть числом"; read -rp "  Порт Xray [10085]: " XRAY_PORT; XRAY_PORT="${XRAY_PORT:-10085}"
+    done
+
+    info "Шаг 3/9: Сайт-заглушка"
+    cat > "${CADDY_DIR}/site/index.html" <<'HTMLEOF'
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Service Status</title>
+<style>
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;display:flex;justify-content:center;align-items:center;height:100vh;margin:0;background:#0f172a;color:#f8fafc}
+.card{text-align:center;padding:2.5rem;border-radius:14px;background:#1e293b;box-shadow:0 10px 30px rgba(0,0,0,.3)}
+h1{margin-bottom:.5rem;font-size:1.8rem}p{color:#94a3b8;font-size:1rem}
+</style>
+</head>
+<body>
+<div class="card"><h1>Service Status: Online</h1><p>Telemetry gateway and secure API endpoint.</p></div>
+</body>
+</html>
+HTMLEOF
+    ok "index.html создан"
+
+    info "Шаг 4/9: Caddyfile"
+    {
+        echo "{"
+        [[ -n "$EMAIL" ]] && echo "    email ${EMAIL}"
+        cat <<'GLOBALEOF'
+    # h3 выключен → 443/udp свободен для Hysteria2
+    servers {
+        protocols h1 h2
+    }
+}
+GLOBALEOF
+        echo ""
+        echo "${DOMAIN} {"
+        echo "    reverse_proxy ${XHTTP_PATH}* 127.0.0.1:${XRAY_PORT}"
+        echo "    root * /srv/site"
+        echo "    file_server"
+        echo "}"
+    } > "${CADDY_DIR}/Caddyfile"
+    ok "Caddyfile создан"
+
+    info "Шаг 5/9: compose для Caddy (том с фиксированным именем)"
+    cat > "${CADDY_DIR}/docker-compose.yml" <<EOF
+services:
+  caddy:
+    image: caddy:latest
+    container_name: caddy
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./site:/srv/site:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+    name: caddy_caddy_data
+  caddy_config:
+    name: caddy_caddy_config
+EOF
+    docker volume create caddy_caddy_data >/dev/null 2>&1 || true
+    ok "compose Caddy создан"
+
+    info "Шаг 6/9: compose ноды с томом сертификатов"
+    _write_node_compose "" "    volumes:
+      - caddy_caddy_data:/caddy_certs:ro
+
+volumes:
+  caddy_caddy_data:
+    external: true"
+    ok "Том caddy_caddy_data → /caddy_certs:ro"
+
+    info "Шаг 7/9: Запуск Caddy"
+    cd "$CADDY_DIR" && docker compose up -d && ok "Caddy запущен" || { err "Caddy не запустился"; return 1; }
+
+    info "Шаг 8/9: Ждём сертификат (до 2 мин)..."
+    local certdir keyfile certfile
+    if certdir=$(_caddy_wait_cert "$DOMAIN" 120); then
+        ok "Сертификат выпущен"
+    else
+        warn "Файлы сертификата пока не видны — проверь логи: docker logs caddy"
+        certdir="/data/caddy/certificates/acme-v02.api.letsencrypt.org-directory/${DOMAIN}"
+    fi
+    keyfile="/caddy_certs${certdir#/data}/${DOMAIN}.key"
+    certfile="/caddy_certs${certdir#/data}/${DOMAIN}.crt"
+
+    info "Шаг 9/9: Запуск ноды"
+    cd "$REMNA_DIR" && docker compose up -d && ok "Нода запущена" || { err "Нода не запустилась"; return 1; }
+
+    echo ""
+    echo -e "${GREEN}${BOLD}════════════════ Сертификат для панели Remnawave ════════════${RESET}"
+    cat <<CERTEOF
+{
+  "keyFile": "${keyfile}",
+  "certificateFile": "${certfile}"
+}
+CERTEOF
+    echo -e "${GREEN}${BOLD}═════════════════════════════════════════════════════════════${RESET}"
+    echo ""
+    echo -e "  ${BOLD}Инбаунды в панели (серверная часть на этой ноде):${RESET}"
+    echo -e "    ${CYAN}Hysteria2${RESET}      port ${CYAN}443${RESET} udp, SNI ${CYAN}${DOMAIN}${RESET}, сертификат выше"
+    echo -e "    ${CYAN}VLESS + TLS${RESET}    port ${CYAN}443${RESET} tcp, SNI ${CYAN}${DOMAIN}${RESET}, ALPN ${CYAN}h2,http/1.1${RESET}, сертификат выше"
+    echo -e "    ${CYAN}VLESS + XHTTP${RESET}  ${CYAN}127.0.0.1:${XRAY_PORT}${RESET}, path ${CYAN}${XHTTP_PATH}${RESET}, security ${CYAN}none${RESET}"
+    echo -e "    ${DIM}XHTTP наружу отдаёт Caddy на ${DOMAIN}, клиенты: 443 + TLS + h2${RESET}"
+    echo ""
+    warn "UFW: нужны и 443/tcp, и 443/udp (Hysteria2). Продление сертификата — сам Caddy"
 }
 
 fn_node_upgrade_ssl() {
@@ -1905,30 +2059,32 @@ menu_node() {
         echo -e "  ${GREEN}1)${RESET} 🐳 Нода без SSL ${DIM}(VLESS+Reality)${RESET}"
         echo -e "  ${GREEN}2)${RESET} 🔒 Нода + SSL ${DIM}(Certbot: Hysteria2, VLESS+TLS)${RESET}"
         echo -e "  ${GREEN}3)${RESET} 🌐 Нода + Caddy ${DIM}(XHTTP, авто-TLS, заглушка)${RESET} ${GREEN}← хит${RESET}"
-        echo -e "  ${GREEN}4)${RESET} 🔐 Добавить SSL к существующей ноде"
+        echo -e "  ${GREEN}4)${RESET} 🧩 Нода + Caddy-сертификаты ${DIM}(Hysteria2 + VLESS/TLS + XHTTP)${RESET}"
+        echo -e "  ${GREEN}5)${RESET} 🔐 Добавить SSL к существующей ноде"
         echo ""
         echo -e "  ${BOLD}Управление:${RESET}"
-        echo -e "  ${GREEN}5)${RESET} 🔄 Обновить ноду / Caddy"
-        echo -e "  ${GREEN}6)${RESET} 📋 Логи"
-        echo -e "  ${GREEN}7)${RESET} 🛑 Остановить"
-        echo -e "  ${GREEN}8)${RESET} ▶️  Запустить / перезапустить"
+        echo -e "  ${GREEN}6)${RESET} 🔄 Обновить ноду / Caddy"
+        echo -e "  ${GREEN}7)${RESET} 📋 Логи"
+        echo -e "  ${GREEN}8)${RESET} 🛑 Остановить"
+        echo -e "  ${GREEN}9)${RESET} ▶️  Запустить / перезапустить"
         echo ""
-        echo -e "  ${RED}9)${RESET} 🗑️  Удалить компоненты ноды"
+        echo -e "  ${RED}10)${RESET} 🗑️  Удалить компоненты ноды"
         sep
         echo -e "  ${YELLOW}0)${RESET} ← Назад"
         echo ""
-        read -rp "  Выбери [0-9]: " ch
+        read -rp "  Выбери [0-10]: " ch
         echo ""
         case "$ch" in
-            1) fn_node_install_plain ;;
-            2) fn_node_install_ssl   ;;
-            3) fn_node_install_caddy ;;
-            4) fn_node_upgrade_ssl   ;;
-            5) fn_node_update        ;;
-            6) fn_node_logs          ;;
-            7) fn_node_stop          ;;
-            8) fn_node_start         ;;
-            9) fn_node_uninstall     ;;
+            1) fn_node_install_plain       ;;
+            2) fn_node_install_ssl         ;;
+            3) fn_node_install_caddy       ;;
+            4) fn_node_install_caddy_certs ;;
+            5) fn_node_upgrade_ssl         ;;
+            6) fn_node_update              ;;
+            7) fn_node_logs                ;;
+            8) fn_node_stop                ;;
+            9) fn_node_start               ;;
+            10) fn_node_uninstall          ;;
             0) return ;;
             *) warn "Неверный выбор" ;;
         esac
