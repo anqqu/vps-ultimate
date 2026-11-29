@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.8"
+ULTIMATE_VERSION="1.9"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -2790,25 +2790,31 @@ menu_scanner() {
         clear
         echo ""
         echo -e "${CYAN}${BOLD}╔═════════════════════════════════════════════╗${RESET}"
-        echo -e "${CYAN}${BOLD}║   🤖 Защита от сканеров                     ║${RESET}"
+        echo -e "${CYAN}${BOLD}║   🤖 Сканеры: блокировка через UFW          ║${RESET}"
         echo -e "${CYAN}${BOLD}╚═════════════════════════════════════════════╝${RESET}"
         echo ""
         local n=0
         if [[ -f "$_SCANNER_LIST" ]]; then
             n=$(grep -vc '^[[:space:]]*#\|^[[:space:]]*$' "$_SCANNER_LIST" 2>/dev/null) || n=0
         fi
-        [[ "$n" -gt 0 ]] && ok "Диапазонов в списке: ${n}" || warn "Блокировок нет"
+        [[ "$n" -gt 0 ]] && ok "Диапазонов в UFW: ${n}" || warn "UFW-блокировок нет"
+        if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+            ok "Блок-лист nftables активен"
+        fi
+        echo -e "  ${DIM}Здесь правила идут в UFW (по одному на CIDR).${RESET}"
+        echo -e "  ${DIM}Большой список Skipa / CyberOK / ГРЧЦ — пункт 6.${RESET}"
         echo ""
         sep
-        echo -e "  ${GREEN}1)${RESET} 🚫 Заблокировать встроенный список"
-        echo -e "  ${GREEN}2)${RESET} ➕ Добавить свой IP / CIDR"
+        echo -e "  ${GREEN}1)${RESET} 🚫 Заблокировать встроенный список ${DIM}(6 сетей, UFW)${RESET}"
+        echo -e "  ${GREEN}2)${RESET} ➕ Добавить свой IP / CIDR ${DIM}(UFW)${RESET}"
         echo -e "  ${GREEN}3)${RESET} ⚡ Rate limit новых подключений"
         echo -e "  ${GREEN}4)${RESET} 📋 Показать список"
         echo -e "  ${RED}5)${RESET} 🗑️  Снять все блокировки"
+        echo -e "  ${GREEN}6)${RESET} 🛡️  Статический блок-лист ${DIM}(Skipa / CyberOK / ГРЧЦ, nftables)${RESET}"
         sep
         echo -e "  ${YELLOW}0)${RESET} ← Назад"
         echo ""
-        read -rp "  Выбери [0-5]: " ch
+        read -rp "  Выбери [0-6]: " ch
         echo ""
         case "$ch" in
             1) _scanner_install_builtin ;;
@@ -2816,6 +2822,7 @@ menu_scanner() {
             3) _scanner_ratelimit       ;;
             4) _scanner_show            ;;
             5) _scanner_remove_all      ;;
+            6) menu_blocklist           ;;
             0) return ;;
             *) warn "Неверный выбор" ;;
         esac
@@ -3366,24 +3373,29 @@ menu_security() {
         else
             warn "Fail2Ban не активен"
         fi
+        if nft list table inet "${_BL_TABLE}" >/dev/null 2>&1; then
+            ok "Блок-лист CIDR активен"
+        fi
         echo ""
         sep
         echo -e "  ${GREEN}1)${RESET} 🔥 Настроить UFW ${DIM}(SSH + 443 + порт ноды)${RESET}"
         echo -e "  ${GREEN}2)${RESET} 🛡️  Fail2Ban ${DIM}(подменю)${RESET}"
-        echo -e "  ${GREEN}3)${RESET} 🤖 Защита от сканеров ${DIM}(ГРФЦ / РКН)${RESET}"
+        echo -e "  ${GREEN}3)${RESET} 🚫 Статический блок-лист ${DIM}(Skipa / CyberOK / ГРЧЦ, nftables)${RESET}"
+        echo -e "  ${GREEN}4)${RESET} 🤖 Сканеры и rate limit ${DIM}(блокировка через UFW)${RESET}"
         sep
         echo -e "  ${YELLOW}0)${RESET} ← Назад"
         echo ""
-        read -rp "  Выбери [0-3]: " ch
+        read -rp "  Выбери [0-4]: " ch
         echo ""
         case "$ch" in
             1) fn_ufw          ;;
             2) menu_fail2ban   ;;
-            3) menu_scanner    ;;
+            3) menu_blocklist  ;;
+            4) menu_scanner    ;;
             0) return ;;
             *) warn "Неверный выбор" ;;
         esac
-        [[ "$ch" != "2" && "$ch" != "3" ]] && pause
+        [[ "$ch" != "2" && "$ch" != "3" && "$ch" != "4" ]] && pause
     done
 }
 
@@ -3471,7 +3483,7 @@ main_menu() {
         sep
         echo -e "  ${GREEN}1)${RESET} 🚀 Ядро и сеть ${DIM}(XanMod, BBR, TFO, MSS)${RESET}"
         echo -e "  ${GREEN}2)${RESET} 🌐 RemnaNode ${DIM}(установка, SSL, Caddy, логи)${RESET}"
-        echo -e "  ${GREEN}3)${RESET} 🛡️  Безопасность ${DIM}(UFW, Fail2Ban, сканеры)${RESET}"
+        echo -e "  ${GREEN}3)${RESET} 🛡️  Безопасность ${DIM}(UFW, Fail2Ban, блок-лист, сканеры)${RESET}"
         echo -e "  ${GREEN}4)${RESET} 💾 Система ${DIM}(IPv6, Swap, очистка)${RESET}"
         echo -e "  ${GREEN}5)${RESET} 🧰 Утилиты ${DIM}(статус, команда ${CLI_NAME}, reboot)${RESET}"
         echo ""
