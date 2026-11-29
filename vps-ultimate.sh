@@ -14,7 +14,7 @@
 # Запуск под bash, даже если вызвали через sh
 if [ -z "${BASH_VERSION:-}" ]; then exec bash "$0" "$@"; fi
 
-ULTIMATE_VERSION="1.6"
+ULTIMATE_VERSION="1.7"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
@@ -2040,6 +2040,11 @@ _f2b_write_conf() {
     local bt=${1:-$(_f2b_get bantime)};  bt=${bt:-3600}
     local mr=${2:-$(_f2b_get maxretry)}; mr=${mr:-5}
     local ft=${3:-$(_f2b_get findtime)}; ft=${ft:-600}
+    local extra=""
+    if [[ -f "$F2B_CONF" ]]; then
+        extra=$(grep -oE '^\[[A-Za-z0-9_-]+\]' "$F2B_CONF" 2>/dev/null | grep -vxE '\[(DEFAULT|sshd)\]' | tr '\n' ' ')
+        cp -a "$F2B_CONF" "${F2B_CONF}.bak.$(date +%Y%m%d%H%M%S)" 2>/dev/null || true
+    fi
     cat > "$F2B_CONF" <<EOF
 # Fail2Ban — создано VPS Ultimate
 [DEFAULT]
@@ -2056,11 +2061,47 @@ filter   = sshd
 maxretry = ${mr}
 EOF
     ok "Конфиг записан: ${F2B_CONF}"
+    [[ -n "$extra" ]] && warn "Свои секции из старого файла не сохранены: ${extra}"
 }
+
+# Читает действующие значения из самого демона (а не из файла)
+_f2b_live() {
+    local bt mr ft
+    bt=$(fail2ban-client get sshd bantime  2>/dev/null | tr -d '[:space:]')
+    mr=$(fail2ban-client get sshd maxretry 2>/dev/null | tr -d '[:space:]')
+    ft=$(fail2ban-client get sshd findtime 2>/dev/null | tr -d '[:space:]')
+    [[ -n "$bt" && -n "$mr" && -n "$ft" ]] || return 1
+    printf 'bantime=%s maxretry=%s findtime=%s' "$bt" "$mr" "$ft"
+}
+
+# Применяет jail.local к работающему демону и проверяет, что значения доехали
 _f2b_apply() {
-    if systemctl is-active --quiet fail2ban 2>/dev/null; then
-        systemctl reload-or-restart fail2ban 2>/dev/null && ok "Fail2Ban перезапущен"
+    local want_bt="${1:-}" live got_bt
+    if ! systemctl is-active --quiet fail2ban 2>/dev/null; then
+        warn "Fail2Ban не запущен — запускаю"
+        systemctl start fail2ban >/dev/null 2>&1 \
+            || { err "Не удалось запустить fail2ban — конфиг записан, но не применён"; return 1; }
     fi
+    # reload мягче (не рвёт соединения), restart — если юнит не умеет reload
+    if systemctl reload fail2ban >/dev/null 2>&1; then
+        ok "Fail2Ban перечитал конфиг"
+    elif systemctl restart fail2ban >/dev/null 2>&1; then
+        ok "Fail2Ban перезапущен"
+    else
+        err "Не удалось применить конфиг — journalctl -u fail2ban -n 30"
+        return 1
+    fi
+
+    if live=$(_f2b_live); then
+        info "Демон: ${live}"
+        got_bt="${live#*bantime=}"; got_bt="${got_bt%% *}"
+        if [[ -n "$want_bt" && "$got_bt" != "$want_bt" ]]; then
+            warn "В демоне bantime=${got_bt}, а в конфиге ${want_bt} — проверь ${F2B_CONF}"
+        fi
+    else
+        warn "Не удалось прочитать действующие значения (jail sshd не активен?)"
+    fi
+    echo -e "  ${DIM}Уже забаненные IP досиживают прежний срок — новый bantime считается с новых банов.${RESET}"
 }
 
 _f2b_install() {
@@ -2075,7 +2116,8 @@ _f2b_install() {
     ft=$(_f2b_get findtime); ft=${ft:-600}
     _f2b_write_conf "$bt" "$mr" "$ft"
     systemctl enable fail2ban >/dev/null 2>&1
-    systemctl restart fail2ban && ok "Запущен и в автозапуске" || { err "Не запустился"; return 1; }
+    _f2b_apply "$bt" || return 1
+    ok "Запущен и в автозапуске"
     info "bantime=${bt}с, maxretry=${mr}, findtime=${ft}с"
 }
 
@@ -2088,7 +2130,7 @@ _f2b_set_bantime() {
     [[ -z "$v" ]] && { info "Без изменений"; return; }
     [[ ! "$v" =~ ^[0-9]+$ ]] && { warn "Только цифры"; return; }
     _f2b_write_conf "$v" "$(_f2b_get maxretry)" "$(_f2b_get findtime)" >/dev/null
-    _f2b_apply
+    _f2b_apply "$v"
     ok "bantime = ${v}с"
 }
 
@@ -2121,9 +2163,18 @@ _f2b_set_findtime() {
 _f2b_status() {
     sep; echo -e "${BOLD}📊 Статус Fail2Ban${RESET}"; sep
     command -v fail2ban-client >/dev/null 2>&1 || { err "Fail2Ban не установлен"; return; }
+    local live
     echo ""; fail2ban-client status 2>/dev/null
     echo ""; sep; echo -e "  ${BOLD}Jail sshd:${RESET}"; sep
     fail2ban-client status sshd 2>/dev/null || warn "Jail sshd не активен"
+    echo ""; sep; echo -e "  ${BOLD}Действующие значения:${RESET}"; sep
+    if live=$(_f2b_live); then
+        echo -e "  ${CYAN}${live}${RESET}  ${DIM}(из демона)${RESET}"
+    else
+        warn "Не удалось прочитать значения — проверь: systemctl status fail2ban"
+    fi
+    echo -e "  ${DIM}Файл: ${F2B_CONF}${RESET}"
+    echo -e "  ${DIM}Если файл и демон расходятся — перезапусти из меню (пункты 2–4).${RESET}"
 }
 
 _f2b_remove() {
