@@ -18,7 +18,7 @@ ULTIMATE_VERSION="1.0"
 
 # --- Адрес, откуда CLI-обёртка тянет свежую версию скрипта.
 #     Поменяй, если будешь публиковать в другом репозитории/файле.
-REPO_RAW="${ULTIMATE_URL:-https://raw.githubusercontent.com/anqqu/optimizer/main/vps-ultimate.sh}"
+REPO_RAW="${ULTIMATE_URL:-https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh}"
 CLI_NAME="${ULTIMATE_CLI:-vps}"
 
 # --- Защита от `curl ... | bash`: без tty интерактивное меню работать не будет
