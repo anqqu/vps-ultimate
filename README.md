@@ -15,11 +15,10 @@
 ## Установка
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh -o /root/vps-ultimate.sh
-bash /root/vps-ultimate.sh
+sudo curl -fsSL https://raw.githubusercontent.com/anqqu/vps-ultimate/main/vps-ultimate.sh | sudo bash
 ```
 
-Дальше скрипт сам создаёт команду `vps` — она запускает свежую версию из репозитория:
+Скрипт сам создаёт команду `vps` — дальше запуск одной командой:
 
 ```bash
 vps
